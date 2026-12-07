@@ -57,8 +57,8 @@ class EndgamesPage(QWidget):
         self.status.setWordWrap(True)
         root.addWidget(self.status)
         help_ = QLabel("Syzygy tables are not bundled because of their size (3–5 pieces: about 1 GB). Download them from a "
-                       "Syzygy mirror and choose the folder. Probing uses python-chess; the same folder is passed to the "
-                       "engine as SyzygyPath.")
+                       "Syzygy mirror and choose the folder. This page probes them with python-chess; the engine uses "
+                       "the same folder (SyzygyPath) to rank its root moves and to probe during its search.")
         help_.setWordWrap(True)
         help_.setObjectName("muted")
         root.addWidget(help_)

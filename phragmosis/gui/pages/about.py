@@ -19,6 +19,8 @@ COMPONENTS = [
     ("Qt / PySide6", "LGPL-3.0", "user interface"),
     ("PyTorch (optional)", "BSD-3-Clause", "GPU/CPU network training"),
     ("psutil", "BSD-3-Clause", "resource monitoring and process control"),
+    ("Fathom (Syzygy probing in the engine)", "MIT", "tablebase probing inside the engine's search; "
+                                                     "see engine/third_party/fathom"),
     ("Opening names: lichess-org/chess-openings", "CC0-1.0 (public domain)", "ECO codes and names; see "
                                                                              "phragmosis/openings/data/SOURCE.md"),
 ]

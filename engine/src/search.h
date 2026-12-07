@@ -48,6 +48,8 @@ struct RootMove {
     bool scoreUpperbound = false;
     int selDepth = 0;
     uint64_t effort = 0;
+    int tbRank = 0;        // Syzygy rank at the root (higher is better; 0 when unknown)
+    Value tbScore = 0;     // score reported for the move when the root is in the tablebases
     std::vector<Move> pv;
 };
 using RootMoves = std::vector<RootMove>;
@@ -79,6 +81,7 @@ struct SearchInfo {
     uint64_t nodes = 0;
     uint64_t nps = 0;
     int hashfull = 0;
+    uint64_t tbHits = 0;
     TimePoint time = 0;
     std::vector<Move> pv;
 };
@@ -141,6 +144,7 @@ class Worker {
     int rootDepth = 0, completedDepth = 0, selDepth = 0, nmpMinPly = 0, lastReportDepth = 0;
     size_t pvIdx = 0, pvLast = 0;
     std::atomic<uint64_t> nodes{0};
+    std::atomic<uint64_t> tbHits{0};
     std::atomic<uint64_t> bestMoveChanges{0};
     int callsCnt = 0;
     int rootDelta = 1;
@@ -191,9 +195,13 @@ class Engine {
     void wait_for_search_finished();
     bool is_searching() const { return searching.load(); }
     uint64_t nodes_searched() const;
+    uint64_t tb_hits() const;
 
     // Options
     int multiPV = 1;
+    int syzygyProbeLimit = 7;     // largest piece count probed (also limited by the loaded tables)
+    int syzygyProbeDepth = 1;     // minimum remaining depth for in-search probes
+    bool syzygy50MoveRule = true; // treat cursed wins / blessed losses as draws
     int skillLevel = 20;  // 0..20, 20 = full strength
     int moveOverhead = 30;
 
@@ -218,6 +226,12 @@ class Engine {
     TimeManager tm;
     TranspositionTable tt;
     SearchResult lastResult;
+
+    // Tablebase state for the current search (set in start_thinking)
+    int tbCardinality = 0;
+    int tbProbeDepth = 1;
+    bool tbUseRule50 = true;
+    bool tbRootInTB = false;
     PRNG skillRng{0x5EED5EEDULL};
 };
 

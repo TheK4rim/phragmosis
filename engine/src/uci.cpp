@@ -1,6 +1,7 @@
 // phragmosis — UCI protocol front end
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "uci.h"
+#include "syzygy.h"
 
 #include <algorithm>
 #include <cstdlib>
@@ -45,7 +46,7 @@ void print_info(const SearchInfo& info) {
        << format_score(info.score);
     if (info.lowerbound) ss << " lowerbound";
     if (info.upperbound) ss << " upperbound";
-    ss << " nodes " << info.nodes << " nps " << info.nps << " hashfull " << info.hashfull << " tbhits 0 time " << info.time;
+    ss << " nodes " << info.nodes << " nps " << info.nps << " hashfull " << info.hashfull << " tbhits " << info.tbHits << " time " << info.time;
     if (!info.pv.empty() && info.pv[0] != MOVE_NONE) ss << " pv " << pv_to_string(info.pv);
     sync_println(ss.str());
 }
@@ -137,6 +138,9 @@ void UCI::cmd_uci() {
        << "option name EvalFile type string default <auto>\n"
        << "option name UseNNUE type check default true\n"
        << "option name SyzygyPath type string default <empty>\n"
+       << "option name SyzygyProbeLimit type spin default 7 min 0 max 7\n"
+       << "option name SyzygyProbeDepth type spin default 1 min 1 max 100\n"
+       << "option name Syzygy50MoveRule type check default true\n"
        << "uciok";
     sync_println(ss.str());
 }
@@ -170,11 +174,21 @@ void UCI::cmd_setoption(std::istringstream& is) {
         nnue::set_enabled(useNNUE);
         sync_println("info string ", nnue::is_active() ? "NNUE evaluation enabled" : "handcrafted evaluation enabled");
     } else if (lname == "syzygypath") {
+        if (engine->is_searching()) {
+            sync_println("info string SyzygyPath cannot be changed during a search");
+            return;
+        }
         syzygyPath = value == "<empty>" ? "" : value;
-        if (!syzygyPath.empty())
-            sync_println("info string SyzygyPath stored; in-search tablebase probing is not implemented yet "
-                         "(the GUI probes tablebases directly)");
-    } else
+        const int largest = tb::init(syzygyPath);
+        if (syzygyPath.empty())
+            sync_println("info string Syzygy tablebases unloaded");
+        else
+            sync_println("info string Syzygy: ", tb::wdl_files(), " WDL and ", tb::dtz_files(),
+                         " DTZ files found, up to ", largest, " pieces");
+    } else if (lname == "syzygyprobelimit") engine->syzygyProbeLimit = as_int(0, 7, 7);
+    else if (lname == "syzygyprobedepth") engine->syzygyProbeDepth = as_int(1, 100, 1);
+    else if (lname == "syzygy50moverule") engine->syzygy50MoveRule = value != "false";
+    else
         sync_println("info string unknown option: ", name);
 }
 

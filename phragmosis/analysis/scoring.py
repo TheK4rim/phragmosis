@@ -63,9 +63,16 @@ class Eval:
     def is_mate(self) -> bool:
         return self.mate is not None
 
+    @property
+    def is_tablebase(self) -> bool:
+        """A tablebase win/loss: the engine reports those as +-(20000 - plies) centipawns."""
+        return self.cp is not None and 19000 <= abs(self.cp) <= 20000
+
     def text(self) -> str:
         if self.mate is not None:
             return f"#{self.mate}" if self.wins else f"#-{self.mate}"
+        if self.is_tablebase:
+            return "TB win" if self.cp > 0 else "TB loss"
         return f"{(self.cp or 0) / 100:+.2f}"
 
     def to_json(self) -> dict:

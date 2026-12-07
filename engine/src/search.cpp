@@ -9,6 +9,7 @@
 
 #include "movepick.h"
 #include "nnue.h"
+#include "syzygy.h"
 
 namespace phr {
 
@@ -86,6 +87,11 @@ void init_search_tables() {
 std::string format_score(Value v) {
     if (std::abs(v) >= VALUE_MATE_IN_MAX_PLY)
         return "mate " + std::to_string(v > 0 ? (VALUE_MATE - v + 1) / 2 : (-VALUE_MATE - v) / 2);
+    if (std::abs(v) >= VALUE_TB_WIN_IN_MAX_PLY) {  // tablebase win/loss, |v| = VALUE_TB_WIN - plies
+        constexpr int TbCp = 20000;
+        const int plies = VALUE_TB_WIN - std::abs(v);
+        return "cp " + std::to_string(v > 0 ? TbCp - plies : -TbCp + plies);
+    }
     return "cp " + std::to_string(v);
 }
 
@@ -167,16 +173,19 @@ void Worker::report(int depth) {
         const int d = updated ? depth : std::max(1, depth - 1);
         Value v = updated ? rootMoves[i].uciScore : rootMoves[i].previousScore;
         if (v == -VALUE_INFINITE) v = VALUE_ZERO;
+        const bool tbScore = engine.tbRootInTB && std::abs(v) <= VALUE_TB_WIN;  // a found mate is shown as such
+        if (tbScore) v = rootMoves[i].tbScore;
         SearchInfo info;
         info.depth = d;
         info.selDepth = rootMoves[i].selDepth;
         info.multiPV = int(i + 1);
         info.score = v;
-        if (i == pvIdx && updated) {
+        if (i == pvIdx && updated && !tbScore) {
             info.lowerbound = rootMoves[i].scoreLowerbound;
             info.upperbound = rootMoves[i].scoreUpperbound;
         }
         info.nodes = n;
+        info.tbHits = engine.tb_hits();
         info.nps = n * 1000 / uint64_t(elapsed);
         info.hashfull = engine.tt.hashfull();
         info.time = elapsed;
@@ -232,6 +241,7 @@ void Worker::start_searching() {
     res.bestMove = best->rootMoves[0].pv[0];
     res.pv = best->rootMoves[0].pv;
     res.score = best->rootMoves[0].score == -VALUE_INFINITE ? best->rootMoves[0].previousScore : best->rootMoves[0].score;
+    if (e.tbRootInTB && std::abs(res.score) <= VALUE_TB_WIN) res.score = best->rootMoves[0].tbScore;
     res.depth = best->completedDepth;
     res.nodes = e.nodes_searched();
     if (e.skillLevel < 20 && rootMoves.size() > 1 && rootMoves[0].pv[0] != MOVE_NONE) {
@@ -291,9 +301,17 @@ void Worker::iterative_deepening() {
 
         if (is_main()) totBestMoveChanges /= 2;
         for (auto& rm : rootMoves) rm.previousScore = rm.score;
-        pvLast = rootMoves.size();
+        size_t pvFirst = 0;
+        pvLast = 0;
 
         for (pvIdx = 0; pvIdx < multiPV && !engine.stopFlag; ++pvIdx) {
+            // Moves are searched in groups of equal tablebase rank (one group when the root is not in the tables),
+            // so a move that spoils a tablebase win is never preferred to one that keeps it.
+            if (pvIdx == pvLast) {
+                pvFirst = pvLast;
+                for (pvLast++; pvLast < rootMoves.size(); pvLast++)
+                    if (rootMoves[pvLast].tbRank != rootMoves[pvFirst].tbRank) break;
+            }
             selDepth = 0;
             const Value avg = rootMoves[pvIdx].averageScore;
             if (avg == -VALUE_INFINITE || rootDepth < 4) {
@@ -331,7 +349,7 @@ void Worker::iterative_deepening() {
                 if (delta > 2000) delta = VALUE_INFINITE;
             }
 
-            std::stable_sort(rootMoves.begin(), rootMoves.begin() + long(pvIdx + 1));
+            std::stable_sort(rootMoves.begin() + long(pvFirst), rootMoves.begin() + long(pvIdx + 1));
             if (is_main() && !engine.stopFlag && (pvIdx + 1 == multiPV || engine.tm.elapsed() > 3000)) report(rootDepth);
         }
 
@@ -456,6 +474,37 @@ Value Worker::search(Position& pos, Stack* ss, Value alpha, Value beta, int dept
                 update_continuation_histories(ss - 1, pos.piece_on(prevSq), prevSq, -stat_malus(depth + 1));
         }
         if (pos.rule50_count() < 90) return ttValue;
+    }
+
+    // Syzygy WDL probe (only right after a capture or pawn move, without castling rights)
+    if (!rootNode && !excludedMove && engine.tbCardinality) {
+        const int pieces = pos.count_all();
+        if (pieces <= engine.tbCardinality && (pieces < engine.tbCardinality || depth >= engine.tbProbeDepth) &&
+            pos.rule50_count() == 0 && !pos.castling_rights()) {
+            tb::WDLScore wdl;
+            const bool ok = tb::probe_wdl(pos, wdl);
+            if (is_main()) callsCnt = 0;  // a probe may hit the disk: check the clock at the next node
+            if (ok) {
+                tbHits.fetch_add(1, std::memory_order_relaxed);
+                const int drawScore = engine.tbUseRule50 ? 1 : 0;
+                const Value tbValue = VALUE_TB_WIN - ss->ply;
+                const Value value = wdl < -drawScore ? -tbValue : wdl > drawScore ? tbValue : VALUE_DRAW + 2 * wdl * drawScore;
+                const Bound b = wdl < -drawScore ? BOUND_UPPER : wdl > drawScore ? BOUND_LOWER : BOUND_EXACT;
+                if (b == BOUND_EXACT || (b == BOUND_LOWER ? value >= beta : value <= alpha)) {
+                    tte->save(posKey, value_to_tt(value, ss->ply), ss->ttPv, b, std::min(MAX_PLY - 1, depth + 6),
+                              MOVE_NONE, VALUE_NONE, engine.tt.generation());
+                    return value;
+                }
+                if (PvNode) {
+                    if (b == BOUND_LOWER) {
+                        bestValue = value;
+                        alpha = std::max(alpha, bestValue);
+                    } else {
+                        maxValue = value;
+                    }
+                }
+            }
+        }
     }
 
     // Static evaluation
@@ -1002,6 +1051,12 @@ uint64_t Engine::nodes_searched() const {
     return n;
 }
 
+uint64_t Engine::tb_hits() const {
+    uint64_t n = 0;
+    for (const auto& w : workers) n += w->tbHits.load(std::memory_order_relaxed);
+    return n;
+}
+
 void Engine::start_thinking(const SearchLimits& l) {
     wait_for_search_finished();
     limits = l;
@@ -1016,6 +1071,33 @@ void Engine::start_thinking(const SearchLimits& l) {
         if (limits.searchmoves.empty() || std::count(limits.searchmoves.begin(), limits.searchmoves.end(), m.move))
             rootMoves.emplace_back(m.move);
 
+    // Syzygy: rank the root moves; probe inside the search only when that ranking is not enough
+    tbRootInTB = false;
+    tbUseRule50 = syzygy50MoveRule;
+    tbProbeDepth = syzygyProbeDepth;
+    tbCardinality = syzygyProbeLimit;
+    if (tbCardinality > tb::max_pieces()) {  // all available tables are small: probe them at any depth
+        tbCardinality = tb::max_pieces();
+        tbProbeDepth = 0;
+    }
+    if (tbCardinality > 0 && pos.count_all() <= tbCardinality && !pos.castling_rights() && !rootMoves.empty()) {
+        std::vector<tb::RootRank> ranks;
+        const tb::RootProbe kind = tb::rank_root_moves(pos, tbUseRule50, ranks);
+        if (kind != tb::RootProbe::Failed) {
+            for (auto& rm : rootMoves)
+                for (const auto& r : ranks)
+                    if (r.move == rm.pv[0]) {
+                        rm.tbRank = r.rank;
+                        rm.tbScore = r.score;
+                    }
+            std::stable_sort(rootMoves.begin(), rootMoves.end(),
+                             [](const RootMove& a, const RootMove& b) { return a.tbRank > b.tbRank; });
+            tbRootInTB = true;
+            // With DTZ the ranking already keeps the result; WDL-only rankings need probes to make progress
+            if (kind == tb::RootProbe::DTZ || rootMoves[0].tbScore <= VALUE_DRAW) tbCardinality = 0;
+        }
+    }
+
     for (auto& w : workers) {
         w->rootPos = pos;
         w->rootState = *pos.state();
@@ -1023,6 +1105,7 @@ void Engine::start_thinking(const SearchLimits& l) {
         if (nnue::is_active()) nnue::refresh_current(w->rootPos);
         w->rootMoves = rootMoves;
         w->nodes = 0;
+        w->tbHits = 0;
         w->bestMoveChanges = 0;
         w->rootDepth = w->completedDepth = w->lastReportDepth = 0;
         w->nmpMinPly = 0;
