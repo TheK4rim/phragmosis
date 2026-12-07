@@ -1,0 +1,34 @@
+# Build output
+build/
+build-*/
+cmake-build-*/
+*.o
+*.obj
+*.exe
+*.pdb
+
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+*.egg-info/
+.coverage
+htmlcov/
+
+# Runtime data: datasets, checkpoints, databases, logs (kept out of git; see data/README.md)
+data/*
+!data/README.md
+*.binpack
+*.ckpt
+*.pfw
+networks/candidates/
+logs/
+
+# Editors / OS
+.vscode/
+.idea/
+*.swp
+.DS_Store
+Thumbs.db
