@@ -50,6 +50,7 @@ struct TrainConfig {
     std::string outDir = "train_out";
     std::string resume;
     std::string init;  // start from this float network (fine-tuning)
+    std::string stopFile;  // graceful stop when this file appears
     std::string name = "phragmosis";
     int hidden = 128;
     int epochs = 10;
@@ -344,6 +345,7 @@ bool parse_train_config(const std::vector<std::string>& args, TrainConfig& c, st
             } else if (k == "out") c.outDir = v;
             else if (k == "resume") c.resume = v;
             else if (k == "init") c.init = v;
+            else if (k == "stopfile") c.stopFile = v;
             else if (k == "name") c.name = v;
             else if (k == "hidden") c.hidden = std::stoi(v);
             else if (k == "epochs") c.epochs = std::max(1, std::stoi(v));
@@ -404,10 +406,38 @@ int run_train(const std::vector<std::string>& args) {
     const uint64_t valCut = uint64_t(cfg.valFraction * 10000.0);
     for (size_t i = 0; i < recs.size(); ++i)
         (mix64(recs[i].game ^ (cfg.seed << 32)) % 10000 < valCut ? valIdx : trainIdx).push_back(uint32_t(i));
+    if (valIdx.empty() && cfg.valFraction > 0 && !trainIdx.empty()) {
+        // Small data sets: hold out at least one whole game (the one with the smallest hash)
+        uint64_t bestH = ~0ULL;
+        uint32_t heldGame = 0;
+        for (uint32_t i : trainIdx) {
+            const uint64_t h = mix64(recs[i].game ^ (cfg.seed << 32)) % 10000;
+            if (h < bestH) {
+                bestH = h;
+                heldGame = recs[i].game;
+            }
+        }
+        std::vector<uint32_t> keep, held;
+        for (uint32_t i : trainIdx) (recs[i].game == heldGame ? held : keep).push_back(i);
+        if (!keep.empty()) {
+            trainIdx.swap(keep);
+            valIdx.swap(held);
+        }
+    }
     if (trainIdx.empty()) {
         sync_println("train error: no training positions after the validation split");
         return 1;
     }
+    if (valIdx.empty())
+        sync_println("train note: no held-out games (the data holds a single game or val=0); "
+                     "validation loss is not available and the best epoch is chosen by training loss");
+    // Validation losses are printed as n/a when there is no validation set
+    const auto valText = [&](double v) {
+        if (valIdx.empty()) return std::string("n/a");
+        std::ostringstream o;
+        o << v;
+        return o.str();
+    };
 
     // Model and optimiser
     nnue::FloatNetwork net;
@@ -459,7 +489,7 @@ int run_train(const std::vector<std::string>& args) {
 
     sync_println("train start hidden=", cfg.hidden, " epochs=", cfg.epochs, " batch=", cfg.batch, " lr=", cfg.lr,
                  " lambda=", cfg.lambda, " threads=", cfg.threads, " train_positions=", trainIdx.size(),
-                 " val_positions=", valIdx.size(), " baseline_val_loss=", baseline);
+                 " val_positions=", valIdx.size(), " baseline_val_loss=", valText(baseline));
 
     gTrainStop = false;
     auto oldInt = std::signal(SIGINT, train_signal_handler);
@@ -484,7 +514,7 @@ int run_train(const std::vector<std::string>& args) {
         double epochLoss = 0;
         size_t epochCount = 0;
         for (size_t start = 0; start < trainIdx.size(); start += size_t(cfg.batch)) {
-            if (gTrainStop) {
+            if (gTrainStop || (!cfg.stopFile.empty() && fs::exists(cfg.stopFile))) {
                 interrupted = true;
                 break;
             }
@@ -567,12 +597,13 @@ int run_train(const std::vector<std::string>& args) {
 
         std::ostringstream line;
         line << "{\"epoch\":" << epoch + 1 << ",\"complete\":" << (interrupted ? "false" : "true")
-             << ",\"train_loss\":" << trainLoss << ",\"val_loss\":" << valLoss << ",\"baseline_val_loss\":" << baseline
+             << ",\"train_loss\":" << trainLoss << ",\"val_loss\":" << (valIdx.empty() ? "null" : valText(valLoss))
+             << ",\"baseline_val_loss\":" << (valIdx.empty() ? "null" : valText(baseline))
              << ",\"positions\":" << epochCount << ",\"seconds\":" << secs
              << ",\"positions_per_s\":" << int64_t(double(epochCount) / secs) << ",\"step\":" << adam.step << "}";
         metrics << line.str() << std::endl;
         sync_println("train epoch=", epoch + 1, interrupted ? " interrupted" : "", " train_loss=", trainLoss,
-                     " val_loss=", valLoss, " positions=", epochCount, " seconds=", secs,
+                     " val_loss=", valText(valLoss), " positions=", epochCount, " seconds=", secs,
                      " positions_per_s=", int64_t(double(epochCount) / secs));
     }
 
@@ -591,7 +622,7 @@ int run_train(const std::vector<std::string>& args) {
         sync_println("train error: ", err);
         return 1;
     }
-    sync_println("train done final_val_loss=", lastVal, " best_val_loss=", bestVal, " best_epoch=", bestEpoch,
+    sync_println("train done final_val_loss=", valText(lastVal), " best_val_loss=", valText(bestVal), " best_epoch=", bestEpoch,
                  " network=", fs::exists(bestPnn) ? bestPnn : finalPnn);
     return 0;
 }

@@ -273,9 +273,9 @@ bool UCI::execute(const std::string& line) {
                      nnue::is_active() ? "NNUE " + nnue::network_name() : std::string("handcrafted"));
     } else if (cmd == "datagen" || cmd == "train" || cmd == "quantize") {
         std::vector<std::string> args = tokens_of(is);
-        if (cmd == "datagen") run_datagen(args);
-        else if (cmd == "train") run_train(args);
-        else run_quantize(args);
+        if (cmd == "datagen") exitCode = run_datagen(args);
+        else if (cmd == "train") exitCode = run_train(args);
+        else exitCode = run_quantize(args);
     } else if (cmd == "help") {
         sync_println(
             "phragmosis speaks UCI. Extra commands:\n"

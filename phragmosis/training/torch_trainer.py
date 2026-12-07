@@ -50,6 +50,8 @@ def select_device(requested: str = "auto"):
     """Returns (torch.device, description). Never fails: falls back to CPU."""
     import torch
 
+    if requested.startswith("rocm"):  # ROCm builds of PyTorch address AMD GPUs as "cuda"
+        requested = "cuda" + requested[4:]
     if requested not in ("auto", "cpu"):
         try:
             dev = torch.device(requested)
@@ -225,11 +227,23 @@ def train(args) -> int:
     data = load_dataset(args.data, args.maxpos, args.maxmem)
     game_hash = _mix64(data["game"].astype(np.uint64) ^ (np.uint64(args.seed) << np.uint64(32)))
     is_val = (game_hash % np.uint64(10000)) < np.uint64(int(args.val * 10000))
+    if not is_val.any() and args.val > 0 and len(data):
+        # Small data sets: hold out at least one whole game (the one with the smallest hash)
+        held_game = data["game"][int(np.argmin(game_hash % np.uint64(10000)))]
+        candidate = data["game"] == held_game
+        if not candidate.all():
+            is_val = candidate
     train_idx = np.nonzero(~is_val)[0]
     val_idx = np.nonzero(is_val)[0]
     if len(train_idx) == 0:
         print("train error: no training positions after the validation split", flush=True)
         return 1
+    if len(val_idx) == 0:
+        print("train note: no held-out games (the data holds a single game or val=0); "
+              "validation loss is not available and the best epoch is chosen by training loss", flush=True)
+
+    def val_text(v: float) -> str:
+        return "n/a" if len(val_idx) == 0 else f"{v:.6g}"
 
     model = build_model(args.hidden)
     if args.init:
@@ -292,7 +306,7 @@ def train(args) -> int:
     print(
         f"train start backend=torch device={dev_name} hidden={args.hidden} epochs={args.epochs} batch={args.batch} "
         f"lr={args.lr} lambda={args.lam} train_positions={len(train_idx)} val_positions={len(val_idx)} "
-        f"baseline_val_loss={baseline:.6g}",
+        f"baseline_val_loss={val_text(baseline)}",
         flush=True,
     )
 
@@ -305,7 +319,7 @@ def train(args) -> int:
         t0 = time.time()
         loss_sum, count = 0.0, 0
         for i in range(0, len(perm), args.batch):
-            if _stop:
+            if _stop or (args.stopfile and os.path.exists(args.stopfile)):
                 interrupted = True
                 break
             us, them, score, result = to_tensors(data[np.sort(perm[i : i + args.batch])])
@@ -344,8 +358,8 @@ def train(args) -> int:
             "epoch": epoch + 1,
             "complete": not interrupted,
             "train_loss": train_loss,
-            "val_loss": val_loss,
-            "baseline_val_loss": baseline,
+            "val_loss": val_loss if len(val_idx) else None,
+            "baseline_val_loss": baseline if len(val_idx) else None,
             "positions": count,
             "seconds": secs,
             "positions_per_s": int(count / secs),
@@ -356,7 +370,7 @@ def train(args) -> int:
         metrics.flush()
         print(
             f"train epoch={epoch + 1}{' interrupted' if interrupted else ''} train_loss={train_loss:.6g} "
-            f"val_loss={val_loss:.6g} positions={count} seconds={secs:.3f} positions_per_s={int(count / secs)}",
+            f"val_loss={val_text(val_loss)} positions={count} seconds={secs:.3f} positions_per_s={int(count / secs)}",
             flush=True,
         )
         if interrupted:
@@ -367,7 +381,7 @@ def train(args) -> int:
         return 3
     save_pfw(model, out / "final.pfw")
     print(
-        f"train done final_val_loss={last_val:.6g} best_val_loss={best_val:.6g} best_epoch={best_epoch} "
+        f"train done final_val_loss={val_text(last_val)} best_val_loss={val_text(best_val)} best_epoch={best_epoch} "
         f"network={out / 'best.pfw'}",
         flush=True,
     )
@@ -393,6 +407,7 @@ def main(argv=None) -> int:
     ap.add_argument("--keep", type=int, default=3)
     ap.add_argument("--resume", default="")
     ap.add_argument("--init", default="", help="start from this float network (.pfw)")
+    ap.add_argument("--stopfile", default="", help="stop gracefully when this file appears")
     args = ap.parse_args(argv)
     if args.hidden % 32 or not 32 <= args.hidden <= 1024:
         ap.error("--hidden must be a multiple of 32 between 32 and 1024")

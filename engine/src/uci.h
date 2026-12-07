@@ -19,6 +19,7 @@ class UCI {
     ~UCI();
     void loop();                                // read commands from stdin until "quit"
     bool execute(const std::string& line);      // returns false on "quit"
+    int exit_code() const { return exitCode; }  // result of the last tool command (datagen, train, ...)
 
    private:
     void cmd_uci();
@@ -35,6 +36,7 @@ class UCI {
     std::string syzygyPath;
     bool useNNUE = true;
     bool ponder = false;
+    int exitCode = 0;
 };
 
 // Tools (implemented in datagen.cpp / trainer.cpp / bench.cpp)

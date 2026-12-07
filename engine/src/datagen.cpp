@@ -16,6 +16,7 @@
 #include <chrono>
 #include <csignal>
 #include <cstdio>
+#include <filesystem>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -47,6 +48,7 @@ struct Config {
     uint64_t maxPositions = 0;
     double maxSeconds = 0;
     std::string out = "datagen.bin";
+    std::string stopFile;  // graceful stop when this file appears (portable alternative to signals)
     bool append = false;
     int winScore = 1200;    // decisive adjudication threshold (cp)
     int winPlies = 6;       // ... for this many consecutive plies
@@ -210,6 +212,7 @@ bool parse_config(const std::vector<std::string>& args, Config& c, std::string& 
             else if (k == "positions") c.maxPositions = std::stoull(v);
             else if (k == "maxtime") c.maxSeconds = std::stod(v);
             else if (k == "out") c.out = v;
+            else if (k == "stopfile") c.stopFile = v;
             else if (k == "append") c.append = v == "1" || v == "true";
             else if (k == "eval") eval = v;
             else if (k == "win_score") c.winScore = std::stoi(v);
@@ -279,6 +282,7 @@ int run_datagen(const std::vector<std::string>& args) {
             while (!done) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(200));
                 if (cfg.maxSeconds > 0 && double(now() - start) / 1000.0 >= cfg.maxSeconds) gStop = true;
+                if (!cfg.stopFile.empty() && std::filesystem::exists(cfg.stopFile)) gStop = true;
                 if (now() - lastReport >= 5000) {
                     lastReport = now();
                     report("progress");

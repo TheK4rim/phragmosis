@@ -116,6 +116,7 @@ class MatchRunner:
         self._stop = threading.Event()
         self._paused = threading.Event()
         self._paused.set()  # set = running
+        self._engines: list[chess.engine.SimpleEngine] = []
 
     # ------------------------------------------------------------ control
     def stop(self) -> None:
@@ -127,6 +128,21 @@ class MatchRunner:
 
     def resume(self) -> None:
         self._paused.set()
+
+    def kill(self) -> None:
+        """Emergency stop: kills the engine processes of this match immediately."""
+        self.stop()
+        with self._lock:
+            engines = list(self._engines)
+        for e in engines:
+            try:
+                pid = e.transport.get_pid()
+                if pid:
+                    import psutil
+
+                    psutil.Process(pid).kill()
+            except Exception:
+                pass
 
     @property
     def stopped(self) -> bool:
@@ -151,6 +167,8 @@ class MatchRunner:
 
     def _open(self, spec: EngineSpec) -> chess.engine.SimpleEngine:
         eng = chess.engine.SimpleEngine.popen_uci(spec.command, timeout=30)
+        with self._lock:
+            self._engines.append(eng)
         opts = {k: v for k, v in spec.options.items() if k in eng.options}
         if opts:
             eng.configure(opts)

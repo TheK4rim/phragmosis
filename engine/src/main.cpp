@@ -21,7 +21,7 @@ int main(int argc, char** argv) {
         for (int i = 1; i < argc; ++i) cmd += std::string(argv[i]) + " ";
         uci.execute(cmd);
         uci.execute("quit");
-        return 0;
+        return uci.exit_code();
     }
 
     phr::sync_println(PHRAGMOSIS_NAME, " ", PHRAGMOSIS_VERSION, " — an original chess engine. Type 'help' for commands.");
