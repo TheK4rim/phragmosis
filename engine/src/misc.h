@@ -4,9 +4,16 @@
 
 #include <chrono>
 #include <cstdint>
+#include <functional>
 #include <iostream>
+#include <memory>
 #include <mutex>
 #include <string>
+#include <thread>
+
+#if !defined(_WIN32)
+#include <pthread.h>
+#endif
 
 namespace phr {
 
@@ -57,6 +64,48 @@ void sync_println(Args&&... args) {
 // CPU feature reporting (what the binary was compiled for / what the CPU has)
 std::string compiler_info();
 std::string cpu_features();
+
+// Thread with a large stack (search recursion is deep; some platforms default
+// to small secondary-thread stacks). Non-copyable, non-movable while running.
+class NativeThread {
+   public:
+    explicit NativeThread(std::function<void()> f) : fn(std::make_unique<std::function<void()>>(std::move(f))) {
+#if !defined(_WIN32)
+        pthread_attr_t attr;
+        pthread_attr_init(&attr);
+        pthread_attr_setstacksize(&attr, 16 * 1024 * 1024);
+        started = pthread_create(&handle, &attr, &NativeThread::entry, fn.get()) == 0;
+        pthread_attr_destroy(&attr);
+        if (!started) (*fn)();  // fall back to running synchronously
+#else
+        thread = std::thread(*fn);
+#endif
+    }
+    NativeThread(const NativeThread&) = delete;
+    NativeThread& operator=(const NativeThread&) = delete;
+    ~NativeThread() { join(); }
+    void join() {
+#if !defined(_WIN32)
+        if (started) pthread_join(handle, nullptr);
+        started = false;
+#else
+        if (thread.joinable()) thread.join();
+#endif
+    }
+
+   private:
+    std::unique_ptr<std::function<void()>> fn;
+#if !defined(_WIN32)
+    static void* entry(void* p) {
+        (*static_cast<std::function<void()>*>(p))();
+        return nullptr;
+    }
+    pthread_t handle{};
+    bool started = false;
+#else
+    std::thread thread;
+#endif
+};
 
 // Huge-page friendly aligned allocation
 void* aligned_large_alloc(size_t size);

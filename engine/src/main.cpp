@@ -1,17 +1,30 @@
+// phragmosis — entry point
+// SPDX-License-Identifier: GPL-3.0-or-later
 #include <iostream>
 #include <string>
+
 #include "engine.h"
-#include "position.h"
 #include "misc.h"
+#include "uci.h"
+
 int main(int argc, char** argv) {
+    std::ios::sync_with_stdio(false);
     phr::init_engine_tables();
-    if (argc >= 3 && std::string(argv[1]) == "perft") {
-        phr::Position pos; phr::StateInfo st;
-        pos.set(argc >= 4 ? argv[3] : phr::StartFEN, &st);
-        auto t0 = phr::now();
-        uint64_t n = phr::perft_divide(pos, std::stoi(argv[2]));
-        auto ms = phr::now() - t0;
-        std::cout << "time " << ms << " ms, " << (ms ? n / ms * 1000 : 0) << " nps" << std::endl;
+
+    phr::UCI uci(argc, argv);
+
+    // Arguments on the command line are executed as one command, e.g.
+    //   phragmosis bench 13
+    //   phragmosis datagen games=1000 threads=4 out=data.bin
+    if (argc > 1) {
+        std::string cmd;
+        for (int i = 1; i < argc; ++i) cmd += std::string(argv[i]) + " ";
+        uci.execute(cmd);
+        uci.execute("quit");
+        return 0;
     }
+
+    phr::sync_println(PHRAGMOSIS_NAME, " ", PHRAGMOSIS_VERSION, " — an original chess engine. Type 'help' for commands.");
+    uci.loop();
     return 0;
 }
