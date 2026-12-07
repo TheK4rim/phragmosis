@@ -19,7 +19,7 @@ from typing import Optional
 
 import chess
 
-from .scoring import PIECE_NAMES, PIECE_POINTS, ClassificationSettings, Eval, expected_score, material_balance, move_accuracy
+from .scoring import PIECE_NAMES, ClassificationSettings, Eval, expected_score, material_balance, move_accuracy
 
 CLASSES = ["Brilliant", "Best", "Excellent", "Good", "Book", "Inaccuracy", "Mistake", "Blunder", "Forced"]
 ERROR_CLASSES = ("Inaccuracy", "Mistake", "Blunder")

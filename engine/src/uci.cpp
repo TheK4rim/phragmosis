@@ -106,7 +106,7 @@ void UCI::load_eval_file(const std::string& value, bool quiet) {
     evalFile = value.empty() ? "<auto>" : value;
     std::string path = evalFile;
     if (evalFile == "<auto>") path = auto_eval_file();
-    if (evalFile == "<none>" || evalFile == "<hce>" || path.empty()) {
+    if (path == "<none>" || path == "<hce>" || path.empty()) {
         nnue::unload();
         if (!quiet) sync_println("info string NNUE not loaded: using the handcrafted evaluation");
         return;

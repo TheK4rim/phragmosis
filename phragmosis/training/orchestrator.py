@@ -323,7 +323,8 @@ class TrainingSession:
         seed = cfg.seed or (1000 + self.run_id)
         (self.run_dir / "session.json").write_text(
             json.dumps({"config": asdict(cfg), "plan": self.plan.describe(), "hardware": self.hw.to_dict(),
-                        "champion": {"id": champion["id"], "name": champion["name"]}, "seed": seed}, indent=2),
+                        "champion": {"id": champion["id"], "name": champion["name"]}, "seed": seed,
+                        "pid": os.getpid()}, indent=2),
             encoding="utf-8",
         )
         self._emit("log", message="session started", run_id=self.run_id, plan=self.plan.describe())
@@ -591,3 +592,42 @@ def _kill_tree(pid: int) -> None:
             p.kill()
         except psutil.Error:
             pass
+
+
+def _owner_alive(pid: Optional[int]) -> bool:
+    """True if ``pid`` is a running phragmosis process other than this one."""
+    if not pid or pid == os.getpid():
+        return False
+    try:
+        import psutil
+
+        proc = psutil.Process(pid)
+        return any("phragmosis" in part for part in proc.cmdline())
+    except Exception:
+        return False
+
+
+def recover_interrupted_runs(db: Database) -> list[int]:
+    """Marks sessions left 'running' by a process that no longer exists as 'interrupted'.
+
+    Called at application start. A session owned by another live phragmosis
+    process (for example the command-line trainer) is left alone.
+    """
+    out = []
+    for r in db.query("SELECT id, run_dir FROM training_runs WHERE status = 'running'"):
+        pid = None
+        try:
+            pid = json.loads((Path(r["run_dir"]) / "session.json").read_text(encoding="utf-8")).get("pid")
+        except Exception:
+            pass
+        if _owner_alive(pid):
+            continue
+        now = utcnow()
+        with db.tx() as c:
+            c.execute("UPDATE training_runs SET status = 'interrupted', finished_at = ? WHERE id = ?", (now, r["id"]))
+            c.execute("UPDATE validations SET status = 'interrupted', finished_at = ? WHERE status = 'running' AND "
+                      "candidate_id IN (SELECT id FROM networks WHERE run_id = ?)", (now, r["id"]))
+        log.warning("training run %d was interrupted (its process is gone)", r["id"])
+        out.append(int(r["id"]))
+    return out
+

@@ -70,11 +70,13 @@ def install_crash_handlers() -> None:
 
 
 class SessionMarker:
-    """Detects an unclean shutdown of the previous session."""
+    """Detects an unclean shutdown of the previous session and a second running instance."""
 
     def __init__(self, directory: Path | None = None):
         self.path = (Path(directory) if directory else paths.data_home()) / "session.lock"
         self.previous_crashed = False
+        self.other_instance: int | None = None  # pid of another running phragmosis GUI
+        self._owned = False
 
     def __enter__(self):
         if self.path.exists():
@@ -82,12 +84,17 @@ class SessionMarker:
                 pid = int(self.path.read_text().strip() or "0")
             except ValueError:
                 pid = 0
-            self.previous_crashed = pid != os.getpid() and not _pid_alive(pid)
+            if pid and pid != os.getpid() and _is_phragmosis(pid):
+                self.other_instance = pid
+                return self  # leave the other instance's marker alone
+            self.previous_crashed = pid != os.getpid()
         self.path.write_text(str(os.getpid()))
+        self._owned = True
         return self
 
     def __exit__(self, *exc):
-        self.path.unlink(missing_ok=True)
+        if self._owned:
+            self.path.unlink(missing_ok=True)
         return False
 
 
@@ -98,6 +105,18 @@ def _pid_alive(pid: int) -> bool:
         import psutil
 
         return psutil.pid_exists(pid)
+    except Exception:
+        return False
+
+
+def _is_phragmosis(pid: int) -> bool:
+    """A live process whose command line mentions phragmosis (guards against reused PIDs)."""
+    if not _pid_alive(pid):
+        return False
+    try:
+        import psutil
+
+        return any("phragmosis" in part for part in psutil.Process(pid).cmdline())
     except Exception:
         return False
 
