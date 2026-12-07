@@ -40,12 +40,13 @@ Value value_to_tt(Value v, int ply) {
 Value value_from_tt(Value v, int ply, int r50c) {
     if (v == VALUE_NONE) return VALUE_NONE;
     if (v >= VALUE_TB_WIN_IN_MAX_PLY) {
-        // Do not return a mate that might be impossible because of the 50-move rule
-        if (v >= VALUE_MATE_IN_MAX_PLY && VALUE_MATE - v > 99 - r50c) return VALUE_MATE_IN_MAX_PLY - 1;
+        // A mate that the 50-move rule might prevent is downgraded to the largest
+        // non-decisive value (it must not stay in the mate/tablebase band).
+        if (v >= VALUE_MATE_IN_MAX_PLY && VALUE_MATE - v > 99 - r50c) return VALUE_TB_WIN_IN_MAX_PLY - 1;
         return v - ply;
     }
     if (v <= VALUE_TB_LOSS_IN_MAX_PLY) {
-        if (v <= VALUE_MATED_IN_MAX_PLY && VALUE_MATE + v > 99 - r50c) return VALUE_MATED_IN_MAX_PLY + 1;
+        if (v <= VALUE_MATED_IN_MAX_PLY && VALUE_MATE + v > 99 - r50c) return VALUE_TB_LOSS_IN_MAX_PLY + 1;
         return v + ply;
     }
     return v;
