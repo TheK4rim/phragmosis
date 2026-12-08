@@ -92,6 +92,8 @@ UCI::~UCI() {
     delete engine;
 }
 
+void UCI::wait_for_search() { engine->wait_for_search_finished(); }
+
 std::string UCI::auto_eval_file() const {
     if (const char* env = std::getenv("PHRAGMOSIS_EVALFILE"); env && *env) return env;
     const std::vector<fs::path> candidates = {

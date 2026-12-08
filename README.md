@@ -47,8 +47,15 @@ help when using it from a terminal:
 
 ```bash
 ./build/phragmosis bench            # fixed search of 41 positions: node count and speed
-./build/phragmosis "position startpos" "go depth 12"
+./build/phragmosis go depth 12      # search the start position to depth 12
 ./build/phragmosis help
+```
+
+The arguments form one command. Several commands can be piped in; `wait`
+lets a search finish before the input ends:
+
+```bash
+printf 'position fen 6k1/5ppp/8/8/8/8/5PPP/3R2K1 w - - 0 1\ngo depth 8\nwait\n' | ./build/phragmosis
 ```
 
 ## Run the application

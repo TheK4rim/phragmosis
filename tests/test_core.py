@@ -130,3 +130,10 @@ def test_cli_version():
     out = subprocess.run([sys.executable, "-m", "phragmosis", "--version"], capture_output=True, text=True,
                          cwd=Path(__file__).resolve().parents[1], env=dict(os.environ), timeout=60)
     assert out.returncode == 0 and out.stdout.startswith("phragmosis ")
+
+
+def test_engine_command_line_search_runs_to_its_limit(engine_path):
+    """'phragmosis go depth 8' must search to depth 8, not stop at once when the program quits."""
+    out = subprocess.run([str(engine_path), "go", "depth", "8"], capture_output=True, text=True, timeout=120).stdout
+    assert any(line.startswith("info depth 8 ") for line in out.splitlines())
+    assert out.strip().splitlines()[-1].startswith("bestmove ")

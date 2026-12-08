@@ -19,6 +19,7 @@ class UCI {
     ~UCI();
     void loop();                                // read commands from stdin until "quit"
     bool execute(const std::string& line);      // returns false on "quit"
+    void wait_for_search();                     // until a running "go" reaches its limit
     int exit_code() const { return exitCode; }  // result of the last tool command (datagen, train, ...)
 
    private:

@@ -16,10 +16,13 @@ int main(int argc, char** argv) {
     // Arguments on the command line are executed as one command, e.g.
     //   phragmosis bench 13
     //   phragmosis datagen games=1000 threads=4 out=data.bin
+    //   phragmosis go depth 12
+    // A search runs to its limit before the program quits ("go infinite" until interrupted).
     if (argc > 1) {
         std::string cmd;
         for (int i = 1; i < argc; ++i) cmd += std::string(argv[i]) + " ";
         uci.execute(cmd);
+        uci.wait_for_search();
         uci.execute("quit");
         return uci.exit_code();
     }
