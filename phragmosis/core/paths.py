@@ -88,3 +88,9 @@ def find_engine(configured: str | None = None) -> Path | None:
 def assets_dir() -> Path:
     """Logo, icons and the piece set (shipped inside the package)."""
     return Path(__file__).resolve().parents[1] / "assets"
+
+
+def shipped_networks_dir() -> Path | None:
+    """The networks/ folder of a source checkout (networks published with the repository), if there is one."""
+    d = Path(__file__).resolve().parents[2] / "networks"
+    return d if d.is_dir() else None

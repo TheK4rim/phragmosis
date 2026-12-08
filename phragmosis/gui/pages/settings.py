@@ -14,9 +14,12 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog
 from ...analysis.scoring import ClassificationSettings
 from ...core import paths
 from ...core.backup import schedule_restore
+from ...training.registry import read_pnn_header
 from .. import theme
 
 log = logging.getLogger(__name__)
+
+BROWSE_NETWORK = "<browse>"  # item data of the "Network file…" entry
 
 CLASS_LABELS = {
     "win_scale": ("Expected-score scale (cp)", "Logistic scale that turns an evaluation into an expected score. "
@@ -83,6 +86,8 @@ class SettingsPage(QWidget):
         f.addRow("Hash", self.hash)
         f.addRow("Move overhead", self.overhead)
         self.network = QComboBox()
+        self.network.activated.connect(self._network_chosen)
+        self._network_index = 0
         f.addRow("Evaluation", self.network)
         self.use_nnue = QCheckBox("Use the neural network when one is loaded")
         self.use_nnue.setChecked(s.use_nnue)
@@ -207,8 +212,36 @@ class SettingsPage(QWidget):
         for r in reg.list():
             if r["path"] and r["status"] != "archived":
                 self.network.addItem(f"{r['name']} — {r['status']} (#{r['id']})", r["path"])
+        if cur not in ("", "champion", "hce") and self.network.findData(cur) < 0:
+            self.network.addItem(f"{Path(cur).name} — file", cur)  # a network file chosen earlier
+        self.network.addItem("Network file…", BROWSE_NETWORK)
         idx = self.network.findData(cur)
         self.network.setCurrentIndex(max(0, idx))
+        self._network_index = self.network.currentIndex()
+
+    def _network_chosen(self, index: int) -> None:
+        """A network file outside the registry: checked, then listed and selected (saved with Save)."""
+        if self.network.itemData(index) != BROWSE_NETWORK:
+            self._network_index = index
+            return
+        path, _ = QFileDialog.getOpenFileName(self, "Network file", str(paths.shipped_networks_dir() or Path.home()),
+                                              "phragmosis networks (*.pnn)")
+        if not path:
+            self.network.setCurrentIndex(self._network_index)
+            return
+        try:
+            header = read_pnn_header(Path(path))
+        except (OSError, ValueError) as e:
+            QMessageBox.warning(self, "Settings", f"This file cannot be used as a network: {e}")
+            self.network.setCurrentIndex(self._network_index)
+            return
+        path = str(Path(path).resolve())
+        idx = self.network.findData(path)
+        if idx < 0:
+            idx = self.network.findData(BROWSE_NETWORK)
+            self.network.insertItem(idx, f"{Path(path).name} — file ({header['hidden']} hidden)", path)
+        self.network.setCurrentIndex(idx)
+        self._network_index = idx
 
     def _update_engine_state(self) -> None:
         p = paths.find_engine(self.engine_path.text().strip() or None)
@@ -317,7 +350,9 @@ class SettingsPage(QWidget):
         s = self.ctx.settings
         s.engine_path = engine
         s.threads, s.hash_mb, s.move_overhead_ms = self.threads.value(), self.hash.value(), self.overhead.value()
-        s.network = self.network.currentData() or "champion"
+        net = self.network.currentData()
+        if net != BROWSE_NETWORK:
+            s.network = net or "champion"
         s.use_nnue = self.use_nnue.isChecked()
         s.syzygy_path = syz
         s.analysis_multipv = self.live_multipv.value()

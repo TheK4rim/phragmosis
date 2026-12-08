@@ -231,6 +231,47 @@ def test_settings_reject_inconsistent_thresholds(ctx, qtbot, boxes):
     assert AppSettings.load(ctx.db).classification["mistake_max_loss"] == 25.0
 
 
+def test_settings_network_file_choice(ctx, qtbot, boxes, monkeypatch, tmp_path):
+    """'Network file…' checks the chosen file; cancel or a wrong file change nothing; Save stores the path."""
+    import struct
+
+    from PySide6.QtWidgets import QFileDialog
+
+    from phragmosis.gui.pages.settings import BROWSE_NETWORK, SettingsPage
+
+    page = SettingsPage(ctx)
+    qtbot.addWidget(page)
+    browse = page.network.findData(BROWSE_NETWORK)
+    assert browse == page.network.count() - 1
+    before = page.network.currentData()
+
+    def choose(result):
+        monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *a, **k: (result, ""))
+        page.network.setCurrentIndex(page.network.findData(BROWSE_NETWORK))
+        page.network.activated.emit(page.network.findData(BROWSE_NETWORK))
+
+    choose("")  # cancelled
+    assert page.network.currentData() == before and not boxes
+    bad = tmp_path / "bad.pnn"
+    bad.write_bytes(b"not a network" * 10)
+    choose(str(bad))
+    assert page.network.currentData() == before
+    assert [k for k, *_ in boxes] == ["warning"]
+    good = tmp_path / "net.pnn"
+    good.write_bytes(b"PHRN" + struct.pack("<6I", 1, 768, 128, 255, 64, 400) + b"test".ljust(64, b"\0"))
+    choose(str(good))
+    assert page.network.currentData() == str(good.resolve())
+    assert "128 hidden" in page.network.currentText()
+    assert ctx.settings.network == "champion"  # nothing is stored before Save
+    page.save()
+    assert ctx.settings.network == str(good.resolve())
+    assert ctx.eval_file_option() == str(good.resolve())
+    again = SettingsPage(ctx)  # the chosen file stays selected when the page is built again
+    qtbot.addWidget(again)
+    assert again.network.currentData() == str(good.resolve())
+    assert again.network.itemData(again.network.count() - 1) == BROWSE_NETWORK
+
+
 def test_play_page_idle_clock_shows_time_control(ctx, qtbot):
     from phragmosis.gui.pages.play import TIME_CONTROLS, PlayPage
 

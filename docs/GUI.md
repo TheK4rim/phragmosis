@@ -23,7 +23,7 @@ pages.
 | **Openings** | search the opening data set by name or ECO code, or follow it move by move; every position shows its name and ECO code; analyse a position or play from it |
 | **Endgames** | set the Syzygy folder, enter a position and see its tablebase result and the result of every legal move (win, draw, loss, with DTZ); analyse it or practise it against the engine |
 | **Benchmarks** | the engine's bench (node count and speed), thread scaling, and a fixed-time speed test of any UCI engines; results are stored and charted |
-| **Engine Settings** | engine path and test, threads, hash, move overhead, evaluation (champion, handcrafted, or a network file), NNUE switch, Syzygy path; analysis limits and every classification threshold, validated; appearance; data folder, logs, backups and restore |
+| **Engine Settings** | engine path and test, threads, hash, move overhead, evaluation (the champion, the handcrafted evaluation, a registered network, or any network file via *Network file…*, which checks the file's header), NNUE switch, Syzygy path; analysis limits and every classification threshold, validated; appearance; data folder, logs, backups and restore |
 | **About** | version, licence, the components and their licences, credits, and the runtime environment |
 
 External engines (for tournaments and speed tests) are only ever opponents
