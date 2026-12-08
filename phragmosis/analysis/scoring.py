@@ -8,8 +8,9 @@ expect, from the engine evaluation, via a logistic curve
     E(cp) = 1 / (1 + exp(-cp / scale)).
 The default scale (175 cp) was fitted by maximum likelihood on phragmosis
 gen-0 self-play (scores from the search, labels from the game results):
-scripts/fit_win_scale.py gives 174.3 cp on 1,396,935 positions; see
-docs/ANALYSIS.md. It is a setting, not a constant of
+scripts/fit_win_scale.py gives 174.3 cp on the first 1,396,935 positions
+and 171.9 cp on all 2,694,143 (175 cp is within 0.0001 of the best
+cross-entropy); see docs/ANALYSIS.md. It is a setting, not a constant of
 nature: other engines, networks or player populations convert advantages
 differently.
 
