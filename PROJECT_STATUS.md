@@ -24,7 +24,7 @@ cores, 16 GB RAM, **no GPU**. Engine built with GCC in Release mode with
 | Game analysis, classifications, explanations | done | tests; live run on an imported game (below) |
 | Chess.com import (Published-Data API) | done | tests with recorded responses; live import below |
 | Openings (CC0 data), tournaments, benchmarks | done | tests |
-| Windows and macOS | built, not run | MinGW cross-build with warnings as errors; CI jobs defined, not yet run |
+| Windows and macOS (engine) | done | GitHub Actions: the engine builds and its tests pass on Windows (MSVC) and macOS (the bench signature is checked on Linux only); the desktop application itself was only run on Linux |
 | GPU training (CUDA / ROCm) | written, not run | no GPU here; the PyTorch trainer was run on the CPU only |
 
 ## Engine
@@ -41,10 +41,10 @@ cores, 16 GB RAM, **no GPU**. Engine built with GCC in Release mode with
   lockless transposition table (entries are checked by key when read).
 * **Python tests**: 84 tests pass (`pytest tests`, offscreen, with the
   engine and the Syzygy test tables); `pyflakes` is clean.
-* **Windows**: the engine compiles with MinGW-w64 (`-Werror`); it could not
-  be run here (Wine is broken in this container). MSVC and macOS builds are
-  defined in `.github/workflows/ci.yml` but have not run yet, because the
-  repository has no GitHub remote yet.
+* **Continuous integration** (first run on GitHub, 8 December 2026): all 8 jobs
+  pass: engine build and tests on Linux (GCC, Clang, with the bench signature),
+  macOS and Windows (MSVC), the long perft suite, ASan + UBSan, TSan, and the Python, GUI and
+  integration tests. The engine also cross-compiles with MinGW-w64 (`-Werror`).
 
 ## Training: generation 0
 
@@ -162,7 +162,8 @@ API documentation:
 
 * No playing strength against other engines or a rating is claimed: none
   has been measured.
-* GPU training, Windows and macOS runs: see the table above.
+* GPU training (no GPU was available) and the desktop application on
+  Windows and macOS (CI runs the engine there, the GUI tests run on Linux).
 * Only generation 0 exists; the network was trained on 2.7 million
   positions scored by the handcrafted evaluation at 5,000 nodes.
 
