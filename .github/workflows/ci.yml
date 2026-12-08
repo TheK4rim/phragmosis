@@ -1,0 +1,129 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  engine:
+    name: Engine (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Warnings are errors with the compilers the project is developed with. The bench
+          # node count is the search's signature: any functional change to the search or the
+          # evaluation changes it, so it must be updated together with such changes.
+          - { name: linux-gcc, os: ubuntu-24.04, cxx: g++, werror: "ON", signature: true }
+          - { name: linux-clang, os: ubuntu-24.04, cxx: clang++, werror: "ON", signature: true }
+          - { name: macos, os: macos-latest, cxx: clang++, werror: "OFF", signature: false }
+          - { name: windows-msvc, os: windows-latest, cxx: "", werror: "OFF", signature: false }
+    env:
+      BENCH_SIGNATURE: "2653797"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure
+        shell: bash
+        run: |
+          if [ -n "${{ matrix.cxx }}" ]; then export CXX=${{ matrix.cxx }}; fi
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DPHRAGMOSIS_NATIVE=OFF -DPHRAGMOSIS_WERROR=${{ matrix.werror }}
+      - name: Build
+        run: cmake --build build --config Release --parallel 4
+      - name: Unit tests, perft and UCI smoke test
+        run: ctest --test-dir build -C Release -LE long --output-on-failure
+      - name: Bench
+        shell: bash
+        run: |
+          exe=build/phragmosis; [ -f build/Release/phragmosis.exe ] && exe=build/Release/phragmosis.exe
+          "$exe" sysinfo
+          "$exe" bench 13 1 16 | tee bench.txt
+          nodes=$(grep "Nodes searched" bench.txt | awk '{print $NF}')
+          echo "bench signature: $nodes (expected $BENCH_SIGNATURE)"
+          if [ "${{ matrix.signature }}" = "true" ] && [ "$nodes" != "$BENCH_SIGNATURE" ]; then
+            echo "::error::bench signature changed: $nodes != $BENCH_SIGNATURE"; exit 1
+          fi
+
+  engine-long:
+    name: Engine (long perft suite)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DPHRAGMOSIS_NATIVE=OFF
+      - run: cmake --build build --parallel 4
+      - run: ctest --test-dir build -L long --output-on-failure
+
+  sanitizers:
+    name: Engine (${{ matrix.name }})
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: asan-ubsan, flags: "-DPHRAGMOSIS_SANITIZE=ON" }
+          - { name: tsan, flags: "-DPHRAGMOSIS_TSAN=ON -DPHRAGMOSIS_TESTS=OFF" }
+    steps:
+      - uses: actions/checkout@v4
+      # newer runner kernels use more mmap randomisation than the sanitizer runtimes expect
+      - run: sudo sysctl vm.mmap_rnd_bits=28
+      - run: cmake -S . -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo -DPHRAGMOSIS_NATIVE=OFF ${{ matrix.flags }}
+      - run: cmake --build build --parallel 4
+      - name: Unit tests
+        if: matrix.name == 'asan-ubsan'
+        run: ctest --test-dir build -LE long --output-on-failure
+      - name: Multi-threaded search
+        env:
+          # the lock-free transposition table races by design; see engine/tests/tsan.supp
+          TSAN_OPTIONS: halt_on_error=1 suppressions=${{ github.workspace }}/engine/tests/tsan.supp
+          UBSAN_OPTIONS: halt_on_error=1 print_stacktrace=1
+        run: |
+          ./build/phragmosis bench 9 3 16
+          printf 'setoption name Threads value 3\nposition startpos moves e2e4 e7e5 g1f3\ngo movetime 3000\nwait\nquit\n' | ./build/phragmosis
+
+  python:
+    name: Python, GUI and integration tests
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Qt system libraries (offscreen platform)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libegl1 libgl1 libxkbcommon0 libfontconfig1 libdbus-1-3
+      - name: Build the engine
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DPHRAGMOSIS_NATIVE=OFF -DPHRAGMOSIS_TESTS=OFF
+          cmake --build build --parallel 4
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install -e ".[dev]"
+      - name: Syzygy test tables
+        run: python scripts/fetch_syzygy_test_tables.py "$RUNNER_TEMP/syzygy"
+      - name: Lint
+        run: python -m pyflakes phragmosis tests scripts
+      - name: Tests
+        env:
+          QT_QPA_PLATFORM: offscreen
+          PHRAGMOSIS_SYZYGY_TEST: ${{ runner.temp }}/syzygy
+        run: python -m pytest -q -rs
+      - name: Application smoke test
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: python -m phragmosis --smoke-test --home "$RUNNER_TEMP/home"
+      - name: Package builds
+        run: |
+          python -m pip install build
+          python -m build --wheel --outdir "$RUNNER_TEMP/dist"
+          python -m zipfile -l "$RUNNER_TEMP"/dist/*.whl | grep -q "phragmosis/assets/pieces/phragmosis/wK.svg"
