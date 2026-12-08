@@ -50,9 +50,9 @@ def fetch(name: str, attempts: int = 4) -> bytes:
 
 
 def main(argv: list[str]) -> int:
-    if len(argv) != 1:
+    if len(argv) != 1 or argv[0].startswith("-"):
         print(__doc__)
-        return 2
+        return 0 if argv and argv[0] in ("-h", "--help") else 2
     folder = Path(argv[0])
     folder.mkdir(parents=True, exist_ok=True)
     for name, digest in SHA256.items():
