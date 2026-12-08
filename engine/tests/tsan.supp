@@ -1,0 +1,15 @@
+# ThreadSanitizer suppressions for intentional races.
+#
+# The transposition table is shared by all search threads without locks
+# (Lazy SMP). Torn or stale entries are expected: each entry is checked
+# against the position key, and moves read from it are verified for
+# pseudo-legality before they are played. Every other race is a bug.
+race:phr::TTEntry::save
+race:phr::TTEntry::move
+race:phr::TTEntry::value
+race:phr::TTEntry::eval
+race:phr::TTEntry::depth
+race:phr::TTEntry::bound
+race:phr::TTEntry::is_pv
+race:phr::TranspositionTable::probe
+race:phr::TranspositionTable::hashfull

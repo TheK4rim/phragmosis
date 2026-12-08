@@ -2,6 +2,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
+#if defined(_MSC_VER)
+#include <intrin.h>
+#endif
+
 #include <cstddef>
 #include <cstdint>
 
@@ -66,6 +70,8 @@ class TranspositionTable {
 #if defined(__SIZEOF_INT128__)
         __extension__ using u128 = unsigned __int128;
         return &table[size_t(u128(key) * u128(clusterCount) >> 64)].entry[0];
+#elif defined(_MSC_VER) && (defined(_M_X64) || defined(_M_ARM64))
+        return &table[size_t(__umulh(key, uint64_t(clusterCount)))].entry[0];  // same mapping as above
 #else
         return &table[size_t(key % clusterCount)].entry[0];
 #endif
