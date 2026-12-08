@@ -19,7 +19,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QCheckBox, QComb
 from ...core import paths
 from ...training.data import count_records, data_files
 from ...training.hardware import HardwareInfo, detect
-from ...training.orchestrator import STAGES, Event, SessionConfig, SessionError, TrainingSession
+from ...training.orchestrator import STAGES, Event, SessionConfig, SessionError, TrainingSession, data_budget_note
 from ...training.profiles import PROFILES, SafetyLimits, plan
 from ...training.registry import RegistryError
 from ..widgets import InfoForm, LineChart, fmt_bytes_mb
@@ -413,6 +413,9 @@ class TrainingPage(QWidget):
                         "Training pauses automatically on overheating or low memory.")
         if cfg.profile == "maximum":
             warnings.append("Maximum Training uses nearly all cores; the computer may respond slowly while it runs.")
+        note = data_budget_note(cfg, p)
+        if note:
+            warnings.append(note)
         dlg = TrainConfirmDialog(summary, warnings, self)
         if dlg.exec() != QDialog.Accepted or not dlg.check.isChecked():
             self.ctx.status.emit("Training not started.")

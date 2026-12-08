@@ -4,8 +4,9 @@ Implements exactly the model, loss and file formats of the C++ trainer
 (engine/src/trainer.cpp), so either trainer can produce a candidate network:
 
     model   768 -> H (shared weights, two perspectives) -> SCReLU -> 2H -> 1
-    target  lambda * result + (1 - lambda) * sigmoid(score / 400)
-    loss    mean squared error between sigmoid(output) and target
+    target  lambda * result + (1 - lambda) * sigmoid(score / wdl_scale)
+    loss    mean squared error between sigmoid(output_cp / wdl_scale) and target
+            (output_cp: the network output in centipawns, 400 per unit)
 
 Usage:
     python -m phragmosis.training.torch_trainer --data data/gen0 --out runs/r1 \
@@ -215,6 +216,8 @@ def load_dataset(paths, max_positions: int = 0, max_memory_mb: int = 0) -> np.nd
 def train(args) -> int:
     import torch
 
+    args.wdl_scale = min(max(float(args.wdl_scale), 50.0), 2000.0)
+
     signal.signal(signal.SIGINT, _handle_stop)
     signal.signal(signal.SIGTERM, _handle_stop)
     torch.manual_seed(args.seed)
@@ -270,8 +273,10 @@ def train(args) -> int:
         progress = min(1.0, s / max(1, total_steps))
         return args.lr * (args.lr_final + (1 - args.lr_final) * 0.5 * (1 + math.cos(math.pi * progress)))
 
+    k = SCALE / args.wdl_scale  # network output unit -> logit
+
     def targets(score, result):
-        return args.lam * result + (1 - args.lam) * torch.sigmoid(score / SCALE)
+        return args.lam * result + (1 - args.lam) * torch.sigmoid(score / args.wdl_scale)
 
     def to_tensors(recs):
         us, them, score, result = decode_batch(recs)
@@ -290,7 +295,7 @@ def train(args) -> int:
         with torch.no_grad():
             for i in range(0, len(idx), args.batch):
                 us, them, score, result = to_tensors(data[idx[i : i + args.batch]])
-                p = torch.sigmoid(model(us, them))
+                p = torch.sigmoid(model(us, them) * k)
                 total += float(((p - targets(score, result)) ** 2).sum())
                 n += len(us)
         model.train()
@@ -300,12 +305,12 @@ def train(args) -> int:
         s = np.where(data["stm"][val_idx] == 0, data["score"][val_idx], -data["score"][val_idx]).astype(np.float64)
         r = data["result"][val_idx] / 2.0
         r = np.where(data["stm"][val_idx] == 0, r, 1 - r)
-        t = args.lam * r + (1 - args.lam) / (1 + np.exp(-s / SCALE))
+        t = args.lam * r + (1 - args.lam) / (1 + np.exp(-s / args.wdl_scale))
         baseline = float(np.mean((0.5 - t) ** 2)) if len(val_idx) else 0.0
 
     print(
         f"train start backend=torch device={dev_name} hidden={args.hidden} epochs={args.epochs} batch={args.batch} "
-        f"lr={args.lr} lambda={args.lam} train_positions={len(train_idx)} val_positions={len(val_idx)} "
+        f"lr={args.lr} lambda={args.lam} wdl_scale={args.wdl_scale:g} train_positions={len(train_idx)} val_positions={len(val_idx)} "
         f"baseline_val_loss={val_text(baseline)}",
         flush=True,
     )
@@ -325,7 +330,7 @@ def train(args) -> int:
             us, them, score, result = to_tensors(data[np.sort(perm[i : i + args.batch])])
             for g in opt.param_groups:
                 g["lr"] = lr_at(step)
-            p = torch.sigmoid(model(us, them))
+            p = torch.sigmoid(model(us, them) * k)
             loss = ((p - targets(score, result)) ** 2).mean()
             opt.zero_grad(set_to_none=True)
             loss.backward()
@@ -398,6 +403,8 @@ def main(argv=None) -> int:
     ap.add_argument("--lr", type=float, default=0.001)
     ap.add_argument("--lr-final", dest="lr_final", type=float, default=0.02)
     ap.add_argument("--lambda", dest="lam", type=float, default=0.5)
+    ap.add_argument("--wdl-scale", dest="wdl_scale", type=float, default=400.0,
+                    help="centipawns per logit unit of win probability (the session fits it on the data)")
     ap.add_argument("--val", type=float, default=0.05)
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--threads", type=int, default=0, help="CPU threads (0 = torch default)")

@@ -5,7 +5,12 @@
 //
 // Trains the float network (768 -> H x 2 -> 1, SCReLU) on records written by
 // "datagen", minimising the squared error between sigmoid(output) and
-//   lambda * game_result + (1 - lambda) * sigmoid(search_score / 400)
+//   lambda * game_result + (1 - lambda) * sigmoid(search_score / wdl_scale)
+// where the prediction is sigmoid(output_cp / wdl_scale), output_cp being the
+// network output in centipawns. wdl_scale (default 400) should be the scale at
+// which sigmoid(score / wdl_scale) predicts game results; the training session
+// fits it on the data, so that the network's centipawns mean what the
+// evaluation that produced the data meant by them.
 // with Adam. A validation set is split off by game (never by position, so
 // that positions of one game cannot leak into both sets). Every epoch the
 // trainer reports the measured training and validation loss, writes a float
@@ -13,7 +18,7 @@
 // end writes the quantised engine network (.pnn). SIGINT/SIGTERM stop after
 // the current batch and leave a resumable checkpoint behind.
 //
-// The PyTorch trainer (training/phragmosis_train/torch_trainer.py) implements
+// The PyTorch trainer (phragmosis/training/torch_trainer.py) implements
 // the same model, loss and file formats for GPUs.
 #include <algorithm>
 #include <atomic>
@@ -23,6 +28,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <numbers>
 #include <numeric>
 #include <sstream>
 #include <thread>
@@ -64,7 +70,7 @@ struct TrainConfig {
     uint64_t seed = 1;
     uint64_t maxPositions = 0;
     size_t maxMemoryMb = 0;  // 0: no explicit limit (the orchestrator sets one)
-    double scale = nnue::Scale;
+    double wdlScale = nnue::Scale;  // centipawns per logit unit of win probability
 };
 
 uint64_t mix64(uint64_t x) {
@@ -121,7 +127,7 @@ struct Gradient {
 
 // Forward pass (and backward pass when g.train) for one record. Returns the loss.
 template <bool Train>
-double process(const nnue::FloatNetwork& net, const data::Record& r, double lambda, double scale, Gradient& g) {
+double process(const nnue::FloatNetwork& net, const data::Record& r, double lambda, double wdlScale, Gradient& g) {
     const int H = net.hidden;
     int fu[32], ft[32], n = 0;
     const Color stm = Color(r.stm);
@@ -151,14 +157,16 @@ double process(const nnue::FloatNetwork& net, const data::Record& r, double lamb
         const float ct = std::clamp(at[i], 0.0f, 1.0f);
         out += cu * cu * ow[i] + ct * ct * ow[H + i];
     }
-    const float p = sigmoid(out);
+    // The output is in units of nnue::Scale centipawns; toLogit turns it into a logit
+    const double toLogit = double(nnue::Scale) / wdlScale;
+    const float p = sigmoid(float(double(out) * toLogit));
     const double scoreStm = stm == WHITE ? double(r.score) : -double(r.score);
     const double resultStm = stm == WHITE ? double(r.result) / 2.0 : 1.0 - double(r.result) / 2.0;
-    const double target = lambda * resultStm + (1.0 - lambda) * (1.0 / (1.0 + std::exp(-scoreStm / scale)));
+    const double target = lambda * resultStm + (1.0 - lambda) * (1.0 / (1.0 + std::exp(-scoreStm / wdlScale)));
     const double err = double(p) - target;
     const double loss = err * err;
     if constexpr (Train) {
-        const float gOut = float(2.0 * err * double(p) * (1.0 - double(p)));
+        const float gOut = float(2.0 * err * double(p) * (1.0 - double(p)) * toLogit);
         g.outB += gOut;
         float* gow = g.outW.data();
         float* du = g.dUs.data();
@@ -319,7 +327,7 @@ double evaluate_set(const nnue::FloatNetwork& net, const std::vector<data::Recor
             Gradient& g = grads[t];
             g.loss = 0;
             g.count = 0;
-            for (size_t i = t; i < idx.size(); i += T) process<false>(net, recs[idx[i]], cfg.lambda, cfg.scale, g);
+            for (size_t i = t; i < idx.size(); i += T) process<false>(net, recs[idx[i]], cfg.lambda, cfg.wdlScale, g);
         });
     }
     for (auto& th : pool) th.join();
@@ -353,6 +361,7 @@ bool parse_train_config(const std::vector<std::string>& args, TrainConfig& c, st
             else if (k == "lr") c.lr = std::stod(v);
             else if (k == "lr_final") c.lrFinal = std::stod(v);
             else if (k == "lambda") c.lambda = std::clamp(std::stod(v), 0.0, 1.0);
+            else if (k == "wdl_scale") c.wdlScale = std::clamp(std::stod(v), 50.0, 2000.0);
             else if (k == "val") c.valFraction = std::clamp(std::stod(v), 0.0, 0.5);
             else if (k == "threads") c.threads = std::max(1, std::stoi(v));
             else if (k == "keep") c.keep = std::max(1, std::stoi(v));
@@ -481,14 +490,15 @@ int run_train(const std::vector<std::string>& args) {
             const auto& r = recs[i];
             const double sc = r.stm == WHITE ? r.score : -r.score;
             const double res = r.stm == WHITE ? r.result / 2.0 : 1.0 - r.result / 2.0;
-            const double t = cfg.lambda * res + (1 - cfg.lambda) / (1 + std::exp(-sc / cfg.scale));
+            const double t = cfg.lambda * res + (1 - cfg.lambda) / (1 + std::exp(-sc / cfg.wdlScale));
             s += (0.5 - t) * (0.5 - t);
         }
         return valIdx.empty() ? 0.0 : s / double(valIdx.size());
     }();
 
     sync_println("train start hidden=", cfg.hidden, " epochs=", cfg.epochs, " batch=", cfg.batch, " lr=", cfg.lr,
-                 " lambda=", cfg.lambda, " threads=", cfg.threads, " train_positions=", trainIdx.size(),
+                 " lambda=", cfg.lambda, " wdl_scale=", cfg.wdlScale, " threads=", cfg.threads,
+                 " train_positions=", trainIdx.size(),
                  " val_positions=", valIdx.size(), " baseline_val_loss=", valText(baseline));
 
     gTrainStop = false;
@@ -522,7 +532,7 @@ int run_train(const std::vector<std::string>& args) {
             std::vector<std::thread> pool;
             for (size_t t = 0; t < T; ++t)
                 pool.emplace_back([&, t]() {
-                    for (size_t i = start + t; i < end; i += T) process<true>(net, recs[trainIdx[i]], cfg.lambda, cfg.scale, grads[t]);
+                    for (size_t i = start + t; i < end; i += T) process<true>(net, recs[trainIdx[i]], cfg.lambda, cfg.wdlScale, grads[t]);
                 });
             for (auto& th : pool) th.join();
 
@@ -550,7 +560,7 @@ int run_train(const std::vector<std::string>& args) {
             // Adam with cosine learning-rate decay
             ++adam.step;
             const double progress = std::min(1.0, double(adam.step) / double(std::max<uint64_t>(1, totalSteps)));
-            const double lr = cfg.lr * (cfg.lrFinal + (1.0 - cfg.lrFinal) * 0.5 * (1.0 + std::cos(M_PI * progress)));
+            const double lr = cfg.lr * (cfg.lrFinal + (1.0 - cfg.lrFinal) * 0.5 * (1.0 + std::cos(std::numbers::pi * progress)));
             const double b1 = 0.9, b2 = 0.999, eps = 1e-8;
             const double c1 = 1.0 - std::pow(b1, double(adam.step)), c2 = 1.0 - std::pow(b2, double(adam.step));
             const float invN = 1.0f / float(std::max<size_t>(1, g0.count));

@@ -10,7 +10,7 @@ import psutil
 import pytest
 
 from phragmosis.core.db import Database
-from phragmosis.training.orchestrator import SessionConfig, TrainingSession
+from phragmosis.training.orchestrator import SessionConfig, SessionError, TrainingSession
 from phragmosis.training.profiles import SafetyLimits
 from phragmosis.training.registry import ModelRegistry
 
@@ -59,8 +59,6 @@ def test_full_session_registers_candidate_but_never_promotes(home, engine_path):
 
 
 def test_invalid_config_is_rejected_before_anything_runs(home, engine_path):
-    from phragmosis.training.orchestrator import SessionError
-
     s = TrainingSession(Database(), engine_path, SessionConfig(hidden=48))
     with pytest.raises(SessionError):
         s.start()
@@ -116,3 +114,86 @@ def test_emergency_stop_kills_children(home, engine_path):
     s.join(timeout=30)
     assert s.state == "stopped" and s.result.get("emergency")
     assert not psutil.pid_exists(pid) or psutil.Process(pid).status() == psutil.STATUS_ZOMBIE
+
+
+def test_data_beyond_the_memory_budget_trains_on_the_newest_positions(home, tmp_path, engine_path, monkeypatch):
+    import os
+    import subprocess
+
+    from phragmosis.training import data, orchestrator
+
+    old, new = tmp_path / "old.bin", tmp_path / "new.bin"
+    for path, seed in ((old, 3), (new, 4)):
+        subprocess.run([str(engine_path), "datagen", "games=30", "nodes=300", "threads=2", f"seed={seed}", "eval=hce",
+                        f"out={path}"], check=True, capture_output=True, timeout=300)
+    os.utime(old, (1_000_000, 1_000_000))  # make the ages unambiguous
+    assert data.newest_first([tmp_path]) == [new, old]
+    have = data.count_records([old, new])
+    limit = min(1500, have - 100)
+    assert limit >= 500
+    monkeypatch.setattr(orchestrator, "positions_for_budget", lambda mb: limit)
+
+    calls = []
+    real_run = TrainingSession._run_process
+
+    def spy(self, args, log_name, on_line):
+        calls.append(list(map(str, args)))
+        return real_run(self, args, log_name, on_line)
+
+    monkeypatch.setattr(TrainingSession, "_run_process", spy)
+    events = []
+    cfg = SessionConfig(profile="balanced", games=0, hidden=32, epochs=1, batch=512, min_positions=500,
+                        use_all_data=False, extra_data=[str(old), str(new)], validate=False, seed=5)
+    s = TrainingSession(Database(), engine_path, cfg, on_event=events.append)
+    assert "newest" in orchestrator.data_budget_note(cfg, s.plan)
+    s.start()
+    s.join(timeout=600)
+    assert s.state == "finished", [e.data for e in events if e.kind == "error"]
+    assert any("training uses the newest" in e.data.get("message", "") for e in events if e.kind == "progress")
+    (train_args,) = [a for a in calls if "train" in a[1:2] or "phragmosis.training.torch_trainer" in a]
+    assert f"maxpos={limit}" in train_args or str(limit) in train_args
+    data_arg = next(a for a in train_args if a.startswith("data="))
+    assert data_arg == f"data={new},{old}"  # newest first, so the limit keeps the newest positions
+    assert f"positions={limit} " in (s.run_dir / "train.log").read_text()
+
+
+def test_relative_extra_data_paths_reach_the_trainer_resolved(home, tmp_path, engine_path, monkeypatch):
+    """The trainer runs in the run folder: a relative data path must be resolved where it was given."""
+    import subprocess
+
+    work = tmp_path / "work"
+    (work / "gen").mkdir(parents=True)
+    subprocess.run([str(engine_path), "datagen", "games=12", "nodes=300", "threads=2", "seed=9", "eval=hce",
+                    f"out={work / 'gen' / 'a.bin'}"], check=True, capture_output=True, timeout=300)
+    monkeypatch.chdir(work)
+    cfg = SessionConfig(profile="balanced", games=0, hidden=32, epochs=1, batch=256, min_positions=100,
+                        use_all_data=False, extra_data=["gen"], validate=False, seed=5)
+    assert cfg.extra_data == [str(work / "gen")]
+    with pytest.raises(SessionError, match="not found"):
+        SessionConfig(extra_data=["no-such-folder"]).validate_values()
+    calls = []
+    real_run = TrainingSession._run_process
+
+    def spy(self, args, log_name, on_line):
+        calls.append(list(map(str, args)))
+        return real_run(self, args, log_name, on_line)
+
+    monkeypatch.setattr(TrainingSession, "_run_process", spy)
+    events = []
+    s = TrainingSession(Database(), engine_path, cfg, on_event=events.append)
+    s.start()
+    s.join(timeout=600)
+    assert s.state == "finished", [e.data for e in events if e.kind == "error"]
+    train_args = next(a for a in calls if "train" in a[1:2])
+    assert f"data={work / 'gen'}" in train_args
+
+
+def test_positions_for_budget_matches_the_trainers():
+    from phragmosis.training.data import positions_for_budget
+
+    assert positions_for_budget(64) == 0
+    assert positions_for_budget(100) == 1 << 20  # 36 MB at 36 bytes per position
+    # the trainers refuse when (positions * 36 bytes >> 20) + 64 MB exceeds the budget
+    n = positions_for_budget(1000)
+    assert ((n * 36) >> 20) + 64 <= 1000
+    assert (((n + (1 << 20)) * 36) >> 20) + 64 > 1000

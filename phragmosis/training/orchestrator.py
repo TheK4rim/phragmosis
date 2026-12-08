@@ -39,7 +39,7 @@ from ..core import paths
 from ..core.db import Database, utcnow
 from ..tournament.match import Adjudication, EngineSpec, MatchRunner, TimeControl, load_openings
 from ..tournament.stats import SPRT, MatchStats
-from .data import count_records
+from .data import count_records, fit_wdl_scale, newest_first, positions_for_budget
 from .hardware import HardwareInfo, Monitor, detect
 from .profiles import ResourcePlan, SafetyLimits, plan
 from .registry import ModelRegistry
@@ -60,6 +60,9 @@ class SessionConfig:
     batch: int = 16384
     lr: float = 0.001
     wdl_lambda: float = 0.5
+    # centipawns per logit of win probability for the training targets; 0: fitted on the training data,
+    # so that the new network's centipawns mean what those of the evaluation that played the games meant
+    wdl_scale: float = 0.0
     use_all_data: bool = True  # train on every dataset collected so far
     fine_tune: bool = True  # start from the champion's weights when compatible
     validate: bool = True
@@ -73,6 +76,10 @@ class SessionConfig:
     seed: int = 0  # 0: derived from the run id
     extra_data: list = field(default_factory=list)  # additional record files or directories
     min_positions: int = MIN_TRAIN_POSITIONS
+
+    def __post_init__(self) -> None:
+        # the trainers run in the run folder, so relative paths are resolved where the session is configured
+        self.extra_data = [str(Path(p).expanduser().resolve()) for p in self.extra_data]
 
     def to_json(self) -> str:
         return json.dumps(asdict(self))
@@ -88,8 +95,13 @@ class SessionConfig:
             raise SessionError("games >= 0, nodes >= 100, epochs >= 1 and batch >= 1 are required")
         if not 0.0 <= self.wdl_lambda <= 1.0 or self.lr <= 0:
             raise SessionError("lambda must be within [0, 1] and the learning rate positive")
+        if self.wdl_scale and not 50 <= self.wdl_scale <= 2000:
+            raise SessionError("the score scale must be 0 (fit it on the data) or between 50 and 2000 centipawns")
         if self.validate and (self.elo1 <= self.elo0 or self.max_validation_games < 2 or self.tc_base <= 0):
             raise SessionError("invalid validation settings")
+        missing = [p for p in self.extra_data if not Path(p).exists()]
+        if missing:
+            raise SessionError("training data not found: " + ", ".join(missing))
 
 
 @dataclass
@@ -101,6 +113,17 @@ class Event:
 
 class SessionError(RuntimeError):
     pass
+
+
+def data_budget_note(cfg: "SessionConfig", resource_plan: ResourcePlan) -> Optional[str]:
+    """A note for the confirmation when the existing training data exceeds the memory budget."""
+    sources = ([paths.training_data_dir()] if cfg.use_all_data else []) + [Path(p) for p in cfg.extra_data]
+    have = count_records([p for p in sources if p.exists()])
+    limit = positions_for_budget(resource_plan.memory_budget_mb)
+    if have <= limit:
+        return None
+    return (f"The training data ({have:,} positions so far) exceeds what the memory budget of "
+            f"{resource_plan.memory_budget_mb} MB holds; training will use the newest {limit:,} positions.")
 
 
 class TrainingSession:
@@ -134,6 +157,8 @@ class TrainingSession:
         self._emergency = threading.Event()
         self._user_paused = False
         self._safety_paused = False
+        self._max_positions = 0  # set when the data exceeds the memory budget
+        self._wdl_scale = 400.0
         self._lock = threading.RLock()
         self._monitor = Monitor()
         self._guard_thread: Optional[threading.Thread] = None
@@ -343,6 +368,16 @@ class TrainingSession:
                     f"only {positions} training positions are available; at least {cfg.min_positions} are needed. "
                     "Run more self-play games."
                 )
+            limit = positions_for_budget(self.plan.memory_budget_mb)
+            if positions > limit:
+                # never load more than the profile allows: train on the newest data that fits
+                sources = newest_first(sources)
+                self._emit("progress", stage="train",
+                           message=f"The memory budget of {self.plan.memory_budget_mb} MB holds {limit:,} of the "
+                                   f"{positions:,} available positions; training uses the newest {limit:,}.")
+                self.result["positions_available"] = positions
+                positions = self._max_positions = limit
+            self._wdl_scale = cfg.wdl_scale or self._fit_wdl_scale(sources)
             best_pfw, val_loss = self._stage_train(champion, sources, positions, seed)
             if self._stop.is_set():
                 raise _Stopped()
@@ -392,6 +427,20 @@ class TrainingSession:
         if rc != 0 and not self._stop.is_set():
             raise SessionError(f"self-play failed (exit code {rc}); see {self.run_dir / 'selfplay.log'}")
 
+    def _fit_wdl_scale(self, sources: list[Path]) -> float:
+        """Fits the score scale on the training data (see SessionConfig.wdl_scale)."""
+        try:
+            scale, used = fit_wdl_scale(sources)
+        except (ValueError, OSError) as e:
+            self._emit("progress", stage="train", message=f"The score scale could not be fitted ({e}); using 400 cp.")
+            return 400.0
+        clamped = min(max(scale, 100.0), 800.0)
+        self.result["wdl_scale_fit"] = {"scale": round(scale, 1), "positions": used}
+        self._emit("progress", stage="train",
+                   message=f"Score scale fitted on {used:,} training positions: {scale:.1f} cp per logit"
+                           + (f" (limited to {clamped:.0f})" if clamped != scale else "") + ".")
+        return clamped
+
     def _stage_train(self, champion, sources: list[Path], positions: int, seed: int) -> tuple[Path, Optional[float]]:
         self._set_stage("train")
         out = self.run_dir / "train"
@@ -404,19 +453,25 @@ class TrainingSession:
                     "--out", str(out), "--hidden", str(self.cfg.hidden), "--epochs", str(self.cfg.epochs),
                     "--batch", str(self.plan.gpu_batch if self.plan.torch_device != "cpu" else self.cfg.batch),
                     "--lr", str(self.cfg.lr), "--lambda", str(self.cfg.wdl_lambda), "--seed", str(seed),
+                    "--wdl-scale", f"{self._wdl_scale:.1f}",
                     "--device", self.plan.torch_device, "--threads", str(self.plan.trainer_threads),
                     "--maxmem", str(self.plan.memory_budget_mb), "--stopfile", str(self.run_dir / "STOP")]
             if init:
                 args += ["--init", str(init)]
+            if self._max_positions:
+                args += ["--maxpos", str(self._max_positions)]
         else:
             # the C++ trainer gains nothing from more threads than ~50k positions each
             threads = max(1, min(self.plan.trainer_threads, positions // 50000 or 1))
             args = [str(self.engine), "train", "data=" + ",".join(map(str, sources)), f"out={out}",
                     f"hidden={self.cfg.hidden}", f"epochs={self.cfg.epochs}", f"batch={self.cfg.batch}",
-                    f"lr={self.cfg.lr}", f"lambda={self.cfg.wdl_lambda}", f"threads={threads}", f"seed={seed}",
+                    f"lr={self.cfg.lr}", f"lambda={self.cfg.wdl_lambda}", f"wdl_scale={self._wdl_scale:.1f}",
+                    f"threads={threads}", f"seed={seed}",
                     f"maxmem={self.plan.memory_budget_mb}", f"name={name}", f"stopfile={self.run_dir / 'STOP'}"]
             if init:
                 args.append(f"init={init}")
+            if self._max_positions:
+                args.append(f"maxpos={self._max_positions}")
         best_val: list[Optional[float]] = [None]
 
         def on_line(line: str) -> None:
@@ -461,6 +516,8 @@ class TrainingSession:
             eng.configure({"EvalFile": str(pnn), "Threads": 1, "Hash": 16})
             board = chess.Board()
             for _ in range(8):
+                if board.is_game_over():  # a weak test network can walk into a quick mate: that is legal play
+                    break
                 r = eng.play(board, chess.engine.Limit(depth=6))
                 if r.move is None or r.move not in board.legal_moves:
                     raise SessionError("the candidate network produced an illegal or empty move")

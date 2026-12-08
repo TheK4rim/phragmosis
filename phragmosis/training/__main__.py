@@ -21,7 +21,7 @@ from ..core import paths
 from ..core.db import Database
 from ..core.logging_setup import setup_logging
 from .hardware import detect
-from .orchestrator import Event, SessionConfig, TrainingSession
+from .orchestrator import Event, SessionConfig, TrainingSession, data_budget_note
 from .profiles import PROFILES, plan
 from .registry import ModelRegistry, RegistryError
 
@@ -71,7 +71,8 @@ def cmd_run(args) -> int:
         return 2
     cfg = SessionConfig(
         profile=args.profile, games=args.games, nodes=args.nodes, hidden=args.hidden, epochs=args.epochs,
-        lr=args.lr, wdl_lambda=args.wdl_lambda, use_all_data=not args.only_new_data, fine_tune=not args.from_scratch,
+        batch=args.batch, lr=args.lr, wdl_lambda=args.wdl_lambda, wdl_scale=args.wdl_scale,
+        use_all_data=not args.only_new_data, fine_tune=not args.from_scratch,
         validate=not args.no_validate, tc_base=args.tc_base, tc_increment=args.tc_inc,
         max_validation_games=args.max_validation_games, seed=args.seed, extra_data=args.extra_data or [],
     )
@@ -87,6 +88,9 @@ def cmd_run(args) -> int:
     print("  Validation: " + (f"SPRT [{cfg.elo0}, {cfg.elo1}] at {cfg.tc_base:g}+{cfg.tc_increment:g}, "
                               f"at most {cfg.max_validation_games} games" if cfg.validate else "skipped"))
     print("  The result is registered as a candidate; the champion is never replaced automatically.")
+    note = data_budget_note(cfg, plan(hw, cfg.profile))
+    if note:
+        print("  Note: " + note)
     if not _confirm("TRAIN", args.yes):
         print("Cancelled - nothing was started.")
         return 1
@@ -185,8 +189,11 @@ def main(argv=None) -> int:
     r.add_argument("--nodes", type=int, default=5000)
     r.add_argument("--hidden", type=int, default=128)
     r.add_argument("--epochs", type=int, default=12)
+    r.add_argument("--batch", type=int, default=16384, help="batch size of the CPU trainer (a GPU uses the profile's)")
     r.add_argument("--lr", type=float, default=0.001)
     r.add_argument("--lambda", dest="wdl_lambda", type=float, default=0.5)
+    r.add_argument("--wdl-scale", type=float, default=0.0,
+                   help="centipawns per logit of win probability for the targets (default: fitted on the data)")
     r.add_argument("--only-new-data", action="store_true", help="train only on this session's games")
     r.add_argument("--extra-data", nargs="*", help="additional record files or directories")
     r.add_argument("--from-scratch", action="store_true", help="do not start from the champion's weights")

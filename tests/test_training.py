@@ -55,7 +55,8 @@ def _read_train_loss(text: str) -> float:
     raise AssertionError("no epoch line in trainer output:\n" + text)
 
 
-def test_cpp_and_torch_trainers_agree(dataset, tmp_path, engine_path):
+@pytest.mark.parametrize("wdl_scale", ["400", "174.3"])
+def test_cpp_and_torch_trainers_agree(dataset, tmp_path, engine_path, wdl_scale):
     """Same start network, one full-batch Adam step: same loss, same update directions."""
     torch.manual_seed(5)
     model = build_model(64)
@@ -70,14 +71,14 @@ def test_cpp_and_torch_trainers_agree(dataset, tmp_path, engine_path):
     cpp_out = tmp_path / "cpp"
     res_c = subprocess.run(
         [str(engine_path), "train", f"data={dataset}", f"out={cpp_out}", f"init={init}", "epochs=1", "val=0",
-         f"lr={common['lr']}", "lr_final=1", f"batch={common['batch']}", "threads=2"],
+         f"lr={common['lr']}", "lr_final=1", f"batch={common['batch']}", "threads=2", f"wdl_scale={wdl_scale}"],
         check=True, capture_output=True, text=True, timeout=300,
     )
     py_out = tmp_path / "py"
     res_p = subprocess.run(
         [sys.executable, "-m", "phragmosis.training.torch_trainer", "--data", str(dataset), "--out", str(py_out),
          "--init", str(init), "--hidden", "64", "--epochs", "1", "--val", "0", "--lr", common["lr"], "--lr-final", "1",
-         "--batch", common["batch"], "--threads", "2", "--device", "cpu"],
+         "--batch", common["batch"], "--threads", "2", "--device", "cpu", "--wdl-scale", wdl_scale],
         check=True, capture_output=True, text=True, timeout=300,
     )
     loss_c, loss_p = _read_train_loss(res_c.stdout), _read_train_loss(res_p.stdout)
@@ -103,3 +104,22 @@ def test_cpp_and_torch_trainers_agree(dataset, tmp_path, engine_path):
     assert int(clear.sum()) > 1000, "too few parameters received a clear update"
     agree = (torch.sign(dc[clear]) == torch.sign(dp[clear])).float().mean().item()
     assert agree > 0.995, f"update directions agree only for {agree:.3%} of parameters"
+
+
+def test_wdl_scale_fit_recovers_a_known_scale(tmp_path):
+    from phragmosis.training.data import RECORD_DTYPE, fit_wdl_scale
+
+    rng = np.random.default_rng(3)
+    n = 400_000
+    rec = np.zeros(n, dtype=RECORD_DTYPE)
+    score = rng.normal(0, 250, n).clip(-1999, 1999).astype(np.int16)
+    p_white = 1 / (1 + np.exp(-score / 210.0))  # results drawn at a known scale (no draws)
+    rec["score"] = score
+    rec["result"] = np.where(rng.random(n) < p_white, 2, 0)
+    rec["stm"] = rng.integers(0, 2, n)
+    path = tmp_path / "synthetic.bin"
+    rec.tofile(path)
+    scale, used = fit_wdl_scale([path])
+    assert used == n and scale == pytest.approx(210.0, rel=0.03)
+    scale_half, used_half = fit_wdl_scale([path], max_positions=n // 2)
+    assert used_half == n // 2 and scale_half == pytest.approx(210.0, rel=0.05)
