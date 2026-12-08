@@ -26,6 +26,8 @@ class UCI {
     void cmd_setoption(std::istringstream& is);
     void cmd_position(std::istringstream& is);
     void cmd_go(std::istringstream& is);
+    void cmd_san(std::istringstream& is);
+    void cmd_pgn(std::istringstream& is);
     void cmd_bench(std::istringstream& is);
     void load_eval_file(const std::string& value, bool quiet = false);
     std::string auto_eval_file() const;

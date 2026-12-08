@@ -1,11 +1,15 @@
 // phragmosis — UCI protocol front end
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "uci.h"
+#include "notation.h"
 #include "syzygy.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cstdlib>
+#include <deque>
 #include <filesystem>
+#include <fstream>
 #include <sstream>
 
 #include "engine.h"
@@ -209,6 +213,72 @@ void UCI::cmd_position(std::istringstream& is) {
     if (!engine->set_position(fen, moves, &err)) sync_println("info string error: ", err);
 }
 
+void UCI::cmd_san(std::istringstream& is) {
+    Position pos = engine->position();
+    StateInfo root = *pos.state();  // work on a copy: the engine's position is not changed
+    pos.set_state_pointer(&root);
+    std::deque<StateInfo> states;
+    std::string out, token;
+    while (is >> token) {
+        const Move m = pos.parse_uci_move(token);
+        if (m == MOVE_NONE) {
+            sync_println("info string san: '", token, "' is not a legal move in ", pos.fen());
+            return;
+        }
+        out += (out.empty() ? "" : " ") + notation::to_san(pos, m);
+        states.emplace_back();
+        pos.do_move(m, states.back());
+    }
+    sync_println("san ", out);
+}
+
+void UCI::cmd_pgn(std::istringstream& is) {
+    std::string first, rest;
+    is >> first;
+    std::getline(is, rest);
+    long index = 0;
+    std::string path = first + rest;
+    if (!first.empty() && std::all_of(first.begin(), first.end(), [](char c) { return std::isdigit(static_cast<unsigned char>(c)); })) {
+        index = std::stol(first);
+        path = rest;
+    }
+    while (!path.empty() && std::isspace(static_cast<unsigned char>(path.front()))) path.erase(path.begin());
+    while (!path.empty() && std::isspace(static_cast<unsigned char>(path.back()))) path.pop_back();
+    std::ifstream file(path, std::ios::binary);
+    if (path.empty() || !file) {
+        sync_println("info string pgn: cannot open '", path, "'");
+        return;
+    }
+    notation::PgnReader reader(file);
+    notation::PgnGame game;
+    long count = 0, errors = 0;
+    uint64_t moves = 0;
+    while (reader.next(game)) {
+        ++count;
+        moves += game.moves.size();
+        if (!game.error.empty()) {
+            ++errors;
+            if (!index) sync_println("info string pgn: game ", count, ": ", game.error);
+        }
+        if (count == index) {
+            std::vector<std::string> uci;
+            for (const Move m : game.moves) uci.push_back(Position::move_to_uci(m));
+            std::string err;
+            if (!engine->set_position(game.startFen, uci, &err)) {
+                sync_println("info string pgn: ", err);
+                return;
+            }
+            sync_println("info string pgn: game ", index, " (", game.tag("White"), " - ", game.tag("Black"), ", ",
+                         game.result, "): ", game.moves.size(), " plies",
+                         game.error.empty() ? std::string() : "; stopped at an error: " + game.error);
+            sync_println("info string pgn: position ", engine->position().fen());
+            return;
+        }
+    }
+    if (index) sync_println("info string pgn: the file holds only ", count, " games");
+    else sync_println("info string pgn: ", count, " games, ", moves, " plies, ", errors, " with errors");
+}
+
 void UCI::cmd_go(std::istringstream& is) {
     SearchLimits limits;
     std::string token;
@@ -278,10 +348,13 @@ bool UCI::execute(const std::string& line) {
         sync_println("time ", ms, " ms, nps ", n * 1000 / uint64_t(ms));
     } else if (cmd == "bench") cmd_bench(is);
     else if (cmd == "legal") {
-        std::string s;
-        for (const auto& m : MoveList<LEGAL>(engine->position())) s += Position::move_to_uci(m) + " ";
+        std::string mode, s;
+        is >> mode;
+        const Position& pos = engine->position();
+        for (const auto& m : MoveList<LEGAL>(pos)) s += (mode == "san" ? notation::to_san(pos, m) : Position::move_to_uci(m)) + " ";
         sync_println(s);
-    } else if (cmd == "sysinfo") {
+    } else if (cmd == "san") cmd_san(is);
+    else if (cmd == "pgn") cmd_pgn(is); else if (cmd == "sysinfo") {
         sync_println("info string ", PHRAGMOSIS_NAME, " ", PHRAGMOSIS_VERSION, " | ", compiler_info(), " | cpu: ", cpu_features(),
                      " | threads available: ", std::thread::hardware_concurrency(), " | eval: ",
                      nnue::is_active() ? "NNUE " + nnue::network_name() : std::string("handcrafted"));
@@ -298,7 +371,9 @@ bool UCI::execute(const std::string& line) {
             "  eval [json]            evaluation breakdown\n"
             "  perft <depth>          count leaf nodes (divide)\n"
             "  bench [depth threads hash]\n"
-            "  legal                  list legal moves\n"
+            "  legal [san]            list legal moves (in UCI or SAN notation)\n"
+            "  san <moves>            SAN of UCI moves played from the current position\n"
+            "  pgn [n] <file>         check a PGN file, or set the position to the end of its game n\n"
             "  sysinfo                build and CPU information\n"
             "  datagen key=value ...  self-play training data generation (see docs/TRAINING.md)\n"
             "  train key=value ...    CPU network trainer\n"
