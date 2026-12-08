@@ -85,9 +85,6 @@ def find_engine(configured: str | None = None) -> Path | None:
     return None
 
 
-def bundled_networks_dir() -> Path:
-    return REPO_ROOT / "networks"
-
-
 def assets_dir() -> Path:
-    return REPO_ROOT / "assets"
+    """Logo, icons and the piece set (shipped inside the package)."""
+    return Path(__file__).resolve().parents[1] / "assets"

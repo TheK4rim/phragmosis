@@ -23,6 +23,7 @@ COMPONENTS = [
                                                      "see engine/third_party/fathom"),
     ("Opening names: lichess-org/chess-openings", "CC0-1.0 (public domain)", "ECO codes and names; see "
                                                                              "phragmosis/openings/data/SOURCE.md"),
+    ("NumPy", "BSD-3-Clause", "training data handling"),
 ]
 
 
@@ -78,6 +79,10 @@ the logo shows that plug, topped with a rook's merlons.</p>
 <p>phragmosis is free software under the GNU General Public License, version 3 or later. It comes with
 no warranty. It is not affiliated with, endorsed by or connected to Chess.com; games are imported only
 through Chess.com's public Published-Data API.</p>
+<p>The search adapts published techniques, and some of their parameters, from the Stockfish project
+(GPL-3.0-or-later) and the computer-chess literature; the handcrafted evaluation uses the terms of Stockfish's
+former classical evaluation with its own weights. The network and its training data are phragmosis' own.
+See docs/ENGINE.md.</p>
 <h3>Components and licences</h3>
 <table cellspacing="0" cellpadding="4" border="1">
 <tr><th align="left">Component</th><th align="left">Licence</th><th align="left">Use</th></tr>{rows}</table>

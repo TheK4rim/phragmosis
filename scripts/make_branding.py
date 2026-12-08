@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Generates every phragmosis brand asset from geometry defined in this file.
 
-    python scripts/make_branding.py            # SVG + PNG + ICO/ICNS into assets/
+    python scripts/make_branding.py            # SVG + PNG + ICO/ICNS into phragmosis/assets/
 
 The mark: phragmosis is the behaviour of animals that close the entrance of
 their burrow with their own body. The logo shows exactly that - a ring (the
@@ -18,8 +18,8 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-BRAND = ROOT / "assets" / "brand"
-PIECES = ROOT / "assets" / "pieces" / "phragmosis"
+BRAND = ROOT / "phragmosis" / "assets" / "brand"
+PIECES = ROOT / "phragmosis" / "assets" / "pieces" / "phragmosis"
 
 INK = "#141414"  # mark colour on light backgrounds
 PAPER = "#F2F1EC"  # mark colour on dark backgrounds
@@ -299,7 +299,7 @@ def render_pngs() -> list[Path]:
     from PySide6.QtGui import QGuiApplication, QImage, QPainter
     from PySide6.QtSvg import QSvgRenderer
 
-    app = QGuiApplication.instance() or QGuiApplication(sys.argv[:1])  # noqa: F841
+    app = QGuiApplication.instance() or QGuiApplication(sys.argv[:1])
     out = []
 
     def render(svg: Path, png: Path, width: int, height: int | None = None) -> QImage:
@@ -362,6 +362,7 @@ def render_pngs() -> list[Path]:
     for prefix in "wb":
         for kind in "KQRBNP":
             render(PIECES / f"{prefix}{kind}.svg", PIECES / "png" / f"{prefix}{kind}-128.png", 128)
+    del app  # the application object had to exist while rendering
     return out
 
 

@@ -1,0 +1,54 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "phragmosis"
+dynamic = ["version"]
+description = "An original chess engine with a handcrafted and a neural (NNUE) evaluation, self-play training, game analysis and a desktop application"
+readme = "README.md"
+license = "GPL-3.0-or-later"
+license-files = ["LICENSE"]
+requires-python = ">=3.10"
+authors = [{ name = "phragmosis contributors" }]
+keywords = ["chess", "chess-engine", "uci", "nnue", "self-play"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Programming Language :: C++",
+    "Topic :: Games/Entertainment :: Board Games",
+    "Environment :: X11 Applications :: Qt",
+    "Operating System :: OS Independent",
+]
+dependencies = [
+    "chess>=1.10",
+    "PySide6>=6.5",
+    "psutil>=5.9",
+    "numpy>=1.24",
+]
+
+[project.optional-dependencies]
+# GPU (or CPU) training with PyTorch. Without it, training uses the trainer
+# built into the C++ engine. Install the PyTorch build that matches your GPU
+# (CUDA or ROCm) from https://pytorch.org.
+torch = ["torch>=2.1"]
+dev = ["pytest>=7.4", "pytest-qt>=4.2", "pyflakes>=3.0"]
+
+[project.scripts]
+phragmosis-train = "phragmosis.training.__main__:main"
+
+[project.gui-scripts]
+phragmosis-gui = "phragmosis.gui.app:main"
+
+[tool.setuptools.dynamic]
+version = { attr = "phragmosis.__version__" }
+
+[tool.setuptools.packages.find]
+include = ["phragmosis*"]
+
+[tool.setuptools.package-data]
+phragmosis = ["assets/**/*"]
+"phragmosis.openings" = ["data/*"]
+"phragmosis.tournament" = ["data/*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
